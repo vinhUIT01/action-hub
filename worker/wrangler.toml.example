@@ -1,0 +1,40 @@
+# Muse ACTION hub — mẫu cấu hình Wrangler. KHÔNG deploy từ file mẫu này:
+# copy thành wrangler.toml, điền giá trị thật, rồi mới `wrangler deploy`.
+# Tuyệt đối không hardcode secret vào file này / git.
+
+name = "muse-action-hub"
+main = "worker.js"
+compatibility_date = "2025-09-01"
+workers_dev = true
+
+# --- Vars (không bí mật) ---
+[vars]
+# VAPID public key: base64url, 65-byte uncompressed P-256 point.
+# Sinh cặp khoá VAPID một lần (vd: `npx web-push generate-vapid-keys`),
+# public key để ở đây, private key nạp bằng secret bên dưới.
+VAPID_PUBLIC_KEY = "REPLACE_WITH_VAPID_PUBLIC_KEY_BASE64URL"
+# mailto: hoặc https: URL của chủ sở hữu (RFC 8292).
+VAPID_SUBJECT = "mailto:REPLACE@example.invalid"
+
+# --- Secrets (nạp bằng `wrangler secret put <TÊN>`, không ghi vào file) ---
+# VAPID_PRIVATE_KEY : base64url private scalar của cặp VAPID ở trên
+# RELAY_TOKEN       : bearer cho POST /alert, /subscribe, /unsubscribe, GET /acks
+#                     (agent/CLI gửi alert dùng token này)
+# APP_TOKEN         : bearer cho companion app: GET /ws (header Authorization)
+#                     và POST /ack. Khác RELAY_TOKEN để app lộ token không
+#                     gửi được alert giả.
+
+# --- KV: subscriptions + ack records + ackToken index ---
+# Tạo: `wrangler kv namespace create SUBSCRIPTIONS` rồi điền id thật.
+[[kv_namespaces]]
+binding = "SUBSCRIPTIONS"
+id = "REPLACE_WITH_KV_NAMESPACE_ID"
+
+# --- Durable Object: Hub (WebSocket companion app, hibernation) ---
+[[durable_objects.bindings]]
+name = "HUB"
+class_name = "Hub"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Hub"]

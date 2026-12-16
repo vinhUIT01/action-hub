@@ -1,0 +1,6 @@
+android/build/
+android/keystore.jks
+android/.env
+android/*.idsig
+cli/__pycache__/
+*.pyc

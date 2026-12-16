@@ -1,0 +1,19 @@
+[Unit]
+Description=Muse ACTION hub desktop client (GNOME notifications)
+Documentation=file:%h/.local/share/action-hub/README.md
+After=graphical-session.target
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 %h/.local/share/action-hub/action_hub_desktop.py
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=default.target
