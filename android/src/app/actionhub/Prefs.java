@@ -3,8 +3,8 @@ package app.actionhub;
 import android.content.Context;
 import android.content.SharedPreferences;
 
-import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Consumer;
 
 /** SharedPreferences wrapper: config, connection status, dedupe, history. */
 public final class Prefs {
@@ -18,7 +18,8 @@ public final class Prefs {
     private static final String K_HISTORY = "last_alerts";
     private static final String K_LAST_ALERT_TS = "last_alert_ts";
     private static final String K_LEVEL_PREFIX = "notify_level_";
-    private static final int HISTORY_MAX = 20;
+    // Service and activity hold distinct Prefs wrappers over the same file.
+    private static final Object ALERT_LOCK = new Object();
 
     public static final String STATUS_CONNECTED = "connected";
     public static final String STATUS_RECONNECTING = "reconnecting";
@@ -52,7 +53,11 @@ public final class Prefs {
     /** Hub-side ts of the newest alert seen; sent as hello.since for replay. */
     public long lastAlertTs() { return sp.getLong(K_LAST_ALERT_TS, 0); }
     public void setLastAlertTs(long ts) {
-        if (ts > lastAlertTs()) sp.edit().putLong(K_LAST_ALERT_TS, ts).apply();
+        synchronized (ALERT_LOCK) {
+            long since = lastAlertTs();
+            long next = AlertTime.nextSince(since, ts);
+            if (next != since) sp.edit().putLong(K_LAST_ALERT_TS, next).apply();
+        }
     }
 
     /** Presentation level for one alert kind; default per NotifyLevel. */
@@ -73,42 +78,27 @@ public final class Prefs {
         });
     }
 
-    /** One history row: id, kind, epoch ms, channel ("websocket", "websocket-trùng", "local-test"). */
-    public static final class HistoryRow {
-        public final String id, kind, channel;
-        public final long ts;
-        HistoryRow(String id, String kind, long ts, String channel) {
-            this.id = id; this.kind = kind; this.ts = ts; this.channel = channel;
+    private AlertHistory loadHistory() {
+        return new AlertHistory(sp.getString(K_HISTORY, ""));
+    }
+
+    public List<AlertHistory.Row> history() { return loadHistory().rows(); }
+
+    private void updateHistory(Consumer<AlertHistory> change) {
+        synchronized (ALERT_LOCK) {
+            AlertHistory history = loadHistory();
+            change.accept(history);
+            sp.edit().putString(K_HISTORY, history.encode()).apply();
         }
     }
 
-    public synchronized void addHistory(String id, String kind, long ts, String channel) {
-        List<HistoryRow> rows = history();
-        rows.add(0, new HistoryRow(clean(id), clean(kind), ts, clean(channel)));
-        while (rows.size() > HISTORY_MAX) rows.remove(rows.size() - 1);
-        StringBuilder sb = new StringBuilder();
-        for (HistoryRow r : rows) {
-            sb.append(r.id).append('|').append(r.kind).append('|')
-                    .append(r.ts).append('|').append(r.channel).append('\n');
-        }
-        sp.edit().putString(K_HISTORY, sb.toString()).apply();
+    public void addHistory(String id, String kind, long ts, String channel) {
+        updateHistory(h -> h.add(id, kind, ts, channel));
     }
 
-    public List<HistoryRow> history() {
-        List<HistoryRow> rows = new ArrayList<>();
-        String data = sp.getString(K_HISTORY, "");
-        if (data == null || data.isEmpty()) return rows;
-        for (String line : data.split("\n")) {
-            String[] p = line.split("\\|", -1);
-            if (p.length != 4) continue;
-            try {
-                rows.add(new HistoryRow(p[0], p[1], Long.parseLong(p[2]), p[3]));
-            } catch (NumberFormatException ignored) { /* skip corrupt row */ }
-        }
-        return rows;
+    public void setRead(String id, boolean read) {
+        updateHistory(h -> h.setRead(id, read));
     }
 
-    private static String clean(String s) {
-        return s == null ? "" : s.replace('|', '_').replace('\n', '_');
-    }
+    public void markAllRead() { updateHistory(AlertHistory::markAllRead); }
 }

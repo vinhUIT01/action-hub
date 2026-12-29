@@ -165,12 +165,13 @@ public final class MainActivity extends Activity {
         Button test = new Button(this);
         test.setText("Gửi thông báo thử (local)");
         test.setOnClickListener(v -> {
-            String id = "local-test-" + System.currentTimeMillis();
+            long now = System.currentTimeMillis();
+            String id = "local-test-" + now;
             NotifyLevel level = prefs.levelFor("test");
             boolean posted = Notifier.showAlert(this, id, "test", "Kiểm tra ACTION Hub",
-                    "Thông báo thử ở mức: " + level.labelVi, null, level);
+                    "Thông báo thử ở mức: " + level.labelVi, null, level, now);
             if (!posted) toast("Loại Kiểm tra đang tắt (OFF) nên không hiện thông báo");
-            prefs.addHistory(id, "test", System.currentTimeMillis(), "local-test");
+            prefs.addHistory(id, "test", now, posted ? "local-test" : "local-test-tắt");
             refreshStatus();
         });
         root.addView(test);
@@ -266,12 +267,12 @@ public final class MainActivity extends Activity {
                 ? "Đã được miễn tối ưu pin."
                 : "Chưa được miễn tối ưu pin — kết nối có thể bị ngắt khi máy ngủ sâu.");
 
-        List<Prefs.HistoryRow> rows = prefs.history();
+        List<AlertHistory.Row> rows = prefs.history();
         if (rows.isEmpty()) {
             historyText.setText("Chưa có cảnh báo nào.");
         } else {
             StringBuilder hb = new StringBuilder();
-            for (Prefs.HistoryRow r : rows) {
+            for (AlertHistory.Row r : rows) {
                 hb.append(fmtTime(r.ts)).append(" · ").append(r.kind)
                         .append(" · ").append(r.channel)
                         .append("\n    id=").append(r.id).append('\n');

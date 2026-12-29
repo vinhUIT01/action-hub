@@ -319,19 +319,18 @@ public final class HubService extends Service {
         String body = Json.str(m, "body");
         String alertUrl = Json.str(m, "url");
         long shownAt = System.currentTimeMillis();
-        Object tsObj = m.get("ts");
-        if (tsObj instanceof Number) prefs.setLastAlertTs(((Number) tsObj).longValue());
+        long serverTime = AlertTime.serverTime(m.get("ts"), shownAt);
+        long eventTime = AlertTime.eventTime(serverTime, shownAt);
+        if (serverTime > 0) prefs.setLastAlertTs(serverTime);
 
         boolean isNew = dedupe.checkAndAdd(id);
         boolean suppressed = false;
         if (isNew) {
             boolean posted = Notifier.showAlert(this, id, kind, title, body,
-                    alertUrl, prefs.levelFor(kind));
+                    alertUrl, prefs.levelFor(kind), eventTime);
             suppressed = !posted; // kind configured OFF in-app
-            prefs.addHistory(id, kind, shownAt,
+            prefs.addHistory(id, kind, eventTime,
                     posted ? "websocket" : "websocket-tắt");
-        } else {
-            prefs.addHistory(id, kind, shownAt, "websocket-trùng");
         }
         ack(c, url, token, id, !isNew, suppressed, shownAt);
     }
