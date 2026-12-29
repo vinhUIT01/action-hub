@@ -10,6 +10,8 @@ import java.util.Locale;
 public final class AlertTime {
     private static final DateTimeFormatter FULL =
             DateTimeFormatter.ofPattern("HH:mm:ss · dd/MM/yyyy", Locale.ROOT);
+    private static final DateTimeFormatter PRECISE =
+            DateTimeFormatter.ofPattern("HH:mm:ss.SSS · dd/MM/yyyy", Locale.ROOT);
     private static final DateTimeFormatter DATE =
             DateTimeFormatter.ofPattern("dd/MM/yyyy", Locale.ROOT);
 
@@ -33,7 +35,12 @@ public final class AlertTime {
     }
 
     public static String absolute(long ts) {
-        return FULL.format(Instant.ofEpochMilli(ts).atZone(ZoneId.systemDefault()));
+        return absolute(ts, false);
+    }
+
+    public static String absolute(long ts, boolean milliseconds) {
+        return (milliseconds ? PRECISE : FULL)
+                .format(Instant.ofEpochMilli(ts).atZone(ZoneId.systemDefault()));
     }
 
     public static String day(long ts, long now) {

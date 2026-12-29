@@ -18,6 +18,7 @@ public final class Prefs {
     private static final String K_LAST_ALERT_TS = "last_alert_ts";
     private static final String K_LEVEL_PREFIX = "notify_level_";
     // Service and activity hold distinct Prefs wrappers over the same file.
+    private static final Object CONFIG_LOCK = new Object();
     private static final Object ALERT_LOCK = new Object();
 
     // Activity and service share a process. Never restore a live socket from disk.
@@ -31,7 +32,26 @@ public final class Prefs {
     }
 
     public String hubUrl() { return sp.getString(K_URL, ""); }
-    public void setHubUrl(String url) { sp.edit().putString(K_URL, url).apply(); }
+
+    // One critical section across Activity and Service. Never pair the old
+    // secret with a new host if encrypting the replacement secret fails.
+    public void saveConfig(String canonicalUrl, String token) throws Exception {
+        synchronized (CONFIG_LOCK) {
+            if (!token.isEmpty()) tokens.put(token);
+            sp.edit().putString(K_URL, canonicalUrl).apply();
+        }
+    }
+
+    static final class Config {
+        final String url, token;
+        Config(String url, String token) { this.url = url; this.token = token; }
+    }
+
+    Config configForConnection() {
+        synchronized (CONFIG_LOCK) {
+            return new Config(hubUrl(), tokens.get());
+        }
+    }
 
     public boolean enabled() { return sp.getBoolean(K_ENABLED, false); }
     public void setEnabled(boolean on) { sp.edit().putBoolean(K_ENABLED, on).apply(); }

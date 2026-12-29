@@ -50,7 +50,6 @@ public final class HubService extends Service {
     private static final long IDLE_RECHECK_MS = 30_000L;
 
     private Prefs prefs;
-    private TokenStore tokenStore;
     private DedupeStore dedupe;
     private final BackoffPolicy backoff = new BackoffPolicy();
     private final Random random = new Random();
@@ -87,7 +86,6 @@ public final class HubService extends Service {
     public void onCreate() {
         super.onCreate();
         prefs = new Prefs(this);
-        tokenStore = new TokenStore(this);
         dedupe = prefs.dedupeStore();
         Notifier.ensureChannels(this);
         goForeground("Đang khởi động…");
@@ -174,10 +172,11 @@ public final class HubService extends Service {
                 if (worker != Thread.currentThread()) return;
                 version = generation;
             }
+            Prefs.Config config = prefs.configForConnection();
             HubUrl parsed;
-            try { parsed = HubUrl.parse(prefs.hubUrl()); }
+            try { parsed = HubUrl.parse(config.url); }
             catch (IllegalArgumentException ignored) { parsed = null; }
-            String token = tokenStore.get();
+            String token = config.token;
             ConnectivityManager cm = getSystemService(ConnectivityManager.class);
             Network network = cm == null ? null : cm.getActiveNetwork();
             State idle = !prefs.enabled() ? State.DISABLED

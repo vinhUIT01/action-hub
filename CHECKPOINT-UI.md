@@ -15,7 +15,15 @@ Các nhánh Android nối tiếp nhau. Khi merge, giữ lịch sử commit hoặ
 - Vẫn giữ `hello/deviceId/since`, ping/pong, ACK và POST dự phòng, chống trùng, kênh và cấu hình. Thiết bị mất mạng chờ mạng trở lại. Sau khi tiến trình chết không khôi phục trạng thái đang kết nối từ tệp.
 - Build và kiểm tra chữ ký thành công. 150 kiểm thử JVM cùng 18 kiểm thử trạng thái đã qua. CI của nhánh chạy thêm bộ Worker.
 
-## Tiếp tục
+## 3. Giao diện và cập nhật · `ui/android-dashboard` → `ui/android-websocket`
 
-1. Dựng giao diện tiếng Việt, kiểm tra cài đè cùng chữ ký với dữ liệu giả, chụp màn hình.
-2. Theo dõi [PR iOS](https://github.com/vinhUIT01/action-hub-ios/pull/1) và kiểm tra ảnh từ máy ảo. Không triển khai hub hay thay token.
+- [PR 2](https://github.com/vinhUIT01/action-hub/pull/2) đã xanh tại `f2b6087`. Ba màn hình dùng Android Views gốc. Cài đè bản 1.1 (code 2) dùng lại package, KeyStore alias và các khoá cấu hình. Để trống ô token sẽ giữ nguyên. Xoá token và đổi địa chỉ khi dùng lại token cần xác nhận.
+- Build, 169 kiểm thử Android và audit APK đã qua. Chạy thử nâng cấp và chụp ảnh bằng `android/test/device/check.sh` trên AVD trống. Kiểm tra artifact `android-inbox-screenshots` trên PR. Xem chi tiết trong `android/README.md`.
+- Không gỡ cài đặt trên máy người dùng, không cài APK ký tạm từ CI. Kiểm tra trên POCO/HyperOS và iPhone thật vẫn cần thiết cho hành vi nền.
+
+
+## Tiếp tục · 30/12/2026 (giờ Việt Nam)
+
+- AVD dùng chung một thư mục chỉ định cho tệp chỉ mục và cấu hình. [Lần chạy sau khi sửa AVD](https://github.com/vinhUIT01/action-hub/actions/runs/52590687122) đã qua `seed`, `verify`, `reopen`, sau đó lỗi khi đọc PNG từ thư mục riêng. Chỉ ảnh mẫu của bài kiểm thử được xuất qua MediaStore. CI lưu sáu ảnh trong artifact `android-inbox-screenshots`.
+- Khi lưu trống, kiểm tra URL được chuẩn hoá, giải mã được chuỗi thử trước và sau khi lưu, bản mã và IV giữ nguyên cả sau lần mở kế tiếp. Chỉ dùng máy ảo với dữ liệu giả. Không cần token thật.
+- Xem CI của [PR 3](https://github.com/vinhUIT01/action-hub/pull/3) và [iOS PR 1](https://github.com/vinhUIT01/action-hub-ios/pull/1) trên đúng commit đầu nhánh. Bàn giao Muse/Morton duyệt trước khi merge theo thứ tự 1 → 2 → 3. [PR 4](https://github.com/vinhUIT01/action-hub/pull/4) sửa mốc phát lại trùng mili giây, có thể merge sau 1. Triển khai Worker cần duyệt riêng.

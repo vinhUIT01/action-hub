@@ -27,8 +27,7 @@ HubService (foreground service, remoteMessaging)
        └─ ACK {"type":"ack",...} qua websocket; lỗi → POST /ack dự phòng
   ConnectivityManager callback: có mạng lại → cắt ngắn thời gian backoff
 BootReceiver: khởi động lại sau reboot nếu đang bật
-MainActivity: cài đặt (URL hub, token, bật/tắt, mức thông báo theo loại,
-  trạng thái, pin, lịch sử)
+MainActivity: Tổng quan, Lịch sử và Cài đặt
 ```
 
 Giao thức với hub:
@@ -90,14 +89,14 @@ EncryptedSharedPreferences vì toolchain không có androidx.
 ## Cài đặt trên HyperOS (POCO F5)
 
 1. Cài APK, mở app, nhập **Hub URL** (`https://…`) và **App token**, bấm
-   *Lưu cấu hình*, bật công tắc *Bật kết nối hub*, cho phép thông báo.
-2. Bấm *Xin miễn tối ưu pin* và đồng ý.
+   *Lưu cấu hình*, bật công tắc *Kết nối nền* ở Tổng quan, cho phép thông báo.
+2. Bấm *Miễn tối ưu pin* trong Cài đặt và đồng ý.
 3. Thủ công trên HyperOS (app không tự làm được):
    - Cài đặt → Ứng dụng → ACTION Hub → **Tự khởi động (Autostart): BẬT**.
    - **Tiết kiệm pin của ứng dụng → Không hạn chế (No restrictions)**.
    - Màn hình đa nhiệm → giữ thẻ ACTION Hub → **khoá** (ổ khoá) khỏi bị dọn.
    - Nếu có mục "Tạm dừng ứng dụng khi không dùng" → tắt.
-4. Bấm *Gửi thông báo thử (local)* để kiểm tra heads-up + rung.
+4. Bấm *Gửi thông báo thử trên máy* để kiểm tra mức đã chọn.
 5. Trạng thái trong app phải hiện **Đã kết nối**; thông báo thường trực
    "ACTION Hub — Đã kết nối …" luôn hiện khi dịch vụ chạy (đây là yêu cầu của
    foreground service; có thể giảm độ ưu tiên kênh `hub_status` trong cài đặt
@@ -164,3 +163,17 @@ kênh theo mức và định tuyến từng loại vào kênh tương ứng; lo�
 hiện ở tiền tố tiêu đề. Kênh `kind_*` của bản cũ bị xoá khi nâng cấp.
 Lưu ý: nếu người dùng tự chỉnh một kênh `level_*` trong cài đặt hệ thống
 thì chỉnh tay đó thắng cấu hình trong app cho mọi loại dùng kênh đó.
+
+## Tổng quan, lịch sử và cài đặt
+
+- **Tổng quan** hiển thị trạng thái WebSocket sau khi hub trả lời `hello-ok`, số lần kết nối lại trong phiên, thời gian chờ thử lại, lần kết nối thành công và cảnh báo từ hub gần nhất. Độ trễ ACK là thời gian từ khi gửi ACK tới khi nhận `ack-ok` khớp ID trên cùng kết nối.
+- **Lịch sử** giữ 100 cảnh báo mới nhất. Dùng giờ của hub, giảm dần rồi theo ID nếu trùng mili giây. Giờ nhận là dự phòng. Các nhóm ngày và giờ tuyệt đối dùng múi giờ máy. Chạm một thẻ để chuyển đã đọc/chưa đọc, hoặc lọc và đánh dấu tất cả. Bản thử cục bộ không làm thay đổi mốc phát lại. Lịch sử không lưu nội dung hoặc liên kết của thông báo.
+- **Cài đặt** giữ token đã lưu nếu để trống. Nếu đổi địa chỉ Hub và muốn dùng lại token, cần xác nhận. Chọn từng loại để đổi mức. Ví dụ nút thử sẽ vào khay mà không rung, không chuông khi giữ mức mặc định.
+
+### Cập nhật an toàn
+
+Dùng đúng khoá ký đã dùng cho bản đang cài, giữ nguyên `keystore.jks` và `.env` ngoài Git. Cài đè bằng `adb install -r ActionHub.apk`. Không xoá ứng dụng hay dữ liệu. Nếu Android báo khác chữ ký, dừng và dùng lại khoá gốc. Gỡ cài đặt sẽ xoá dữ liệu riêng và khoá AndroidKeyStore. APK do CI ký tạm chỉ để kiểm thử.
+
+### Kiểm tra trên máy ảo
+
+Sau khi build, đặt `ANDROID_SERIAL` trỏ tới AVD mới, trống (API 30) rồi chạy `./test/device/check.sh` trong thư mục Android với lịch sử Git đầy đủ. Bài kiểm thử tạo một APK instrumentation riêng, cài bản 1.0 từ Git, ghi token giả qua AndroidKeyStore, cài đè và kiểm tra giải mã, URL, mức tuỳ chọn, chống trùng, mốc phát lại, lịch sử và trạng thái đọc qua lần mở tiếp theo. Ảnh trong `build/device/screenshots/` dùng màn hình ứng dụng thật với các sự kiện và trạng thái kết nối mô phỏng. Không chạy bài kiểm thử này trên điện thoại cá nhân.
