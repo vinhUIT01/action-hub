@@ -1,0 +1,33 @@
+name: Android
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install Android platform
+        run: sdkmanager "platforms;android-34" "build-tools;35.0.0"
+      - name: Build test APK and check Android
+        working-directory: android
+        run: |
+          ./build.sh
+          ./check.sh
+      - name: Check Worker protocol
+        run: node worker/test.mjs
