@@ -48,7 +48,9 @@ public final class UpgradeProbe extends Instrumentation {
                 require(context.getSharedPreferences("actionhub", 0)
                         .getBoolean("emulator_fixture", false), "fixture missing");
                 require(fixture.equals(tokens.get()), "decrypt before opening settings");
-                DashboardProbe.verify(this, prefs, stage);
+                String directory = "Pictures/ActionHub-" + UUID.randomUUID();
+                DashboardProbe.verify(this, prefs, stage, directory);
+                result.putString("directory", directory);
             }
             require(fixture.equals(tokens.get()), "Keystore decryption");
             require(marker.getString("iv", "").equals(encrypted.getString("iv", null))

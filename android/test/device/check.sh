@@ -45,8 +45,13 @@ if [[ "$mode" == upgrade ]]; then run_probe seed; fi
 adb install --no-incremental -r -g ActionHub.apk
 adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard
-if [[ "$mode" == upgrade ]]; then run_probe verify; else run_probe recapture; fi
+stage=verify
+if [[ "$mode" == recapture ]]; then stage=recapture; fi
+run_probe "$stage"
 run_probe reopen
-for name in dashboard history settings reconnecting; do
-  adb pull "/sdcard/Android/data/app.actionhub/files/$name.png" "$out/screenshots/"
+directory=$(sed -n 's/^INSTRUMENTATION_RESULT: directory=//p' "$out/$stage.log" | tr -d '\r')
+[[ "$directory" =~ ^Pictures/ActionHub-[a-f0-9-]+$ ]]
+for name in dashboard history groups settings levels reconnecting; do
+  adb pull "/sdcard/$directory/$name.png" "$out/screenshots/"
+  test -s "$out/screenshots/$name.png"
 done

@@ -1,23 +1,25 @@
 package app.actionhub;
 
 import android.app.Instrumentation;
+import android.content.ContentValues;
 import android.content.Intent;
+import android.provider.MediaStore;
 import android.graphics.Bitmap;
 import android.os.SystemClock;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.EditText;
 import android.widget.ListView;
+import android.widget.ScrollView;
 
-import java.io.File;
-import java.io.FileOutputStream;
+import java.io.OutputStream;
 import java.util.List;
 
 import static app.actionhub.UpgradeProbe.require;
 
 /** Synthetic events drive the real activity. No hub is contacted and no live service is started. */
 final class DashboardProbe {
-    static void verify(Instrumentation test, Prefs prefs, String stage) throws Exception {
+    static void verify(Instrumentation test, Prefs prefs, String stage, String directory) throws Exception {
         long now = System.currentTimeMillis();
         List<AlertHistory.Row> old = prefs.history();
         if ("verify".equals(stage)) {
@@ -56,22 +58,30 @@ final class DashboardProbe {
             MainActivity activity = (MainActivity) test.startActivitySync(
                     new Intent(test.getTargetContext(), MainActivity.class)
                             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-            capture(test, activity, "dashboard");
+            capture(test, activity, directory, "dashboard");
             session.disconnect(ConnectionStatus.State.RECONNECTING, SystemClock.elapsedRealtime() + 45_000);
             test.runOnMainSync(() -> activity.renderStatus(prefs.connectionStatus()));
-            capture(test, activity, "reconnecting");
+            capture(test, activity, directory, "reconnecting");
             test.runOnMainSync(() -> activity.selectTab(1));
-            capture(test, activity, "history");
+            capture(test, activity, directory, "history");
             test.runOnMainSync(() -> {
                 ListView list = findList(activity.getWindow().getDecorView());
                 int pos = list.getHeaderViewsCount();
                 list.performItemClick(list.getChildAt(pos), pos, list.getItemIdAtPosition(pos));
             });
             require(prefs.history().get(0).read, "tap newest item");
+            test.runOnMainSync(() -> findList(activity.getWindow().getDecorView()).setSelection(2));
+            capture(test, activity, directory, "groups");
             prefs.setEnabled(false);
             test.runOnMainSync(() -> activity.selectTab(2));
-            capture(test, activity, "settings");
+            capture(test, activity, directory, "settings");
             View root = activity.getWindow().getDecorView();
+            test.runOnMainSync(() -> {
+                View config = (View) root.findViewWithTag("save-config").getParent();
+                View content = (View) config.getParent();
+                ((ScrollView) content.getParent()).scrollTo(0, config.getBottom());
+            });
+            capture(test, activity, directory, "levels");
             test.runOnMainSync(() -> {
                 EditText field = root.findViewWithTag("hub-url");
                 field.setText(prefs.hubUrl() + "/");
@@ -97,14 +107,22 @@ final class DashboardProbe {
         return null;
     }
 
-    private static void capture(Instrumentation test, MainActivity activity, String name) throws Exception {
+    private static void capture(Instrumentation test, MainActivity activity, String directory, String name) throws Exception {
         test.waitForIdleSync();
         SystemClock.sleep(900);
         Bitmap bitmap = test.getUiAutomation().takeScreenshot();
         require(bitmap != null, "screenshot " + name);
-        File file = new File(activity.getExternalFilesDir(null), name + ".png");
-        try (FileOutputStream stream = new FileOutputStream(file)) {
-            require(bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream), "PNG " + name);
+        // On API 30 adb cannot pull another UID's Android/data files.
+        // Publish only these synthetic emulator images through scoped storage.
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.Images.Media.DISPLAY_NAME, name + ".png");
+        values.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
+        values.put(MediaStore.Images.Media.RELATIVE_PATH, directory);
+        var resolver = activity.getContentResolver();
+        var uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+        require(uri != null, "create screenshot " + name);
+        try (OutputStream stream = resolver.openOutputStream(uri)) {
+            require(stream != null && bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream), "PNG " + name);
         } finally {
             bitmap.recycle();
         }
