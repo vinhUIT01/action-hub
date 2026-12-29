@@ -10,7 +10,6 @@ import android.content.pm.ServiceInfo;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
-import android.net.NetworkRequest;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.PowerManager;
@@ -21,7 +20,8 @@ import java.net.HttpURLConnection;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.Random;
-import java.util.concurrent.atomic.AtomicLong;
+
+import app.actionhub.ConnectionStatus.State;
 
 /**
  * Foreground service holding the websocket to the hub.
@@ -35,9 +35,9 @@ import java.util.concurrent.atomic.AtomicLong;
  * reader into the reconnect path.
  * A default-network callback closes the old socket immediately on a
  * Wi-Fi/4G switch and wakes any backoff wait. A 10-minute watchdog alarm
- * (setAndAllowWhileIdle) checks lastPong in case both threads stall.
+ * (setAndAllowWhileIdle) checks the last inbound frame in case both threads stall.
  * Short PARTIAL_WAKE_LOCK (10s max, released in finally) covers frame
- * processing / ping / reconnect so Doze cannot suspend mid-handling.
+ * processing and ping so Doze cannot suspend mid-handling.
  */
 public final class HubService extends Service {
     public static final String ACTION_START = "app.actionhub.START";
@@ -47,8 +47,7 @@ public final class HubService extends Service {
 
     private static final long WAKE_LOCK_MS = 10_000L;
     private static final long WATCHDOG_INTERVAL_MS = 10 * 60_000L;
-    private static final long UNCONFIGURED_RETRY_MS = 30_000L;
-
+    private static final long IDLE_RECHECK_MS = 30_000L;
 
     private Prefs prefs;
     private TokenStore tokenStore;
@@ -56,20 +55,17 @@ public final class HubService extends Service {
     private final BackoffPolicy backoff = new BackoffPolicy();
     private final Random random = new Random();
 
-    private volatile boolean running;
-    private volatile WsClient client;
-    private volatile Network currentNetwork;
+    // Guard lifecycle, status publication and retry waits with the service monitor.
+    // Never hold it through network or Keystore operations.
     private Thread worker;
+    private long generation;
+    private ConnectionStatus.Session session;
+    private WsClient client;
+    private Network currentNetwork;
     private ConnectivityManager.NetworkCallback networkCallback;
-
-    /** Wake-up latch for backoff/unconfigured waits. */
-    private final Object wakeLock = new Object();
-    private volatile boolean wakeRequested;
-
-    private final AtomicLong lastPongAt = new AtomicLong(0);
-    private final AtomicLong pingSentAt = new AtomicLong(0);
-    private volatile boolean awaitingPong;
-    private volatile String lastStatusText = "";
+    private long lastFrameAt;
+    private boolean awaitingPong;
+    private String lastStatusText = "";
 
     public static void start(Context ctx) {
         Intent i = new Intent(ctx, HubService.class).setAction(ACTION_START);
@@ -96,63 +92,48 @@ public final class HubService extends Service {
         Notifier.ensureChannels(this);
         goForeground("Đang khởi động…");
         registerNetworkCallback();
-        scheduleWatchdog();
     }
 
     @Override
-    public int onStartCommand(Intent intent, int flags, int startId) {
+    public synchronized int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent == null ? ACTION_START : intent.getAction();
-        if (ACTION_STOP.equals(action)) {
-            running = false;
-            wake();
-            WsClient c = client;
-            if (c != null) c.close("stop");
-            prefs.setStatus(Prefs.STATUS_STOPPED, "");
-            cancelWatchdog();
+        if (ACTION_STOP.equals(action) || !prefs.enabled()) {
+            shutdown();
             stopForeground(STOP_FOREGROUND_REMOVE);
-            stopSelf();
+            stopSelf(startId);
             return START_NOT_STICKY;
         }
-        if (ACTION_WATCHDOG.equals(action)) {
-            // Watchdog tick: if we believe we are connected but no pong (or
-            // any frame) arrived for well over one ping cycle, the socket
-            // is half-dead — force the reconnect path. Reschedule first so
-            // a crash here cannot kill the watchdog chain.
-            scheduleWatchdog();
-            WsClient c = client;
-            long silenceMs = System.currentTimeMillis() - lastPongAt.get();
-            if (running && c != null && c.isOpen()
-                    && PingPolicy.watchdogShouldReconnect(silenceMs)) {
-                prefs.setStatus(Prefs.STATUS_RECONNECTING,
-                        "Watchdog: im lặng " + (silenceMs / 1000) + "s");
-                withWakeLock(() -> c.close("watchdog silence"));
-            }
-            return START_STICKY;
-        }
         scheduleWatchdog();
-        // START or RESTART: (re)connect with current config.
-        goForeground(lastStatusText.isEmpty() ? "Đang kết nối…" : lastStatusText);
-        if (!running) {
-            running = true;
+        if (worker == null) {
+            session = prefs.beginSession();
+            backoff.reset();
+            session.disconnect(State.CONNECTING, 0);
+            goForeground(prefs.connectionStatus().state.labelVi);
             worker = new Thread(this::loop, "hub-ws");
             worker.setDaemon(true);
             worker.start();
         } else if (ACTION_RESTART.equals(action)) {
-            WsClient c = client;
-            if (c != null) c.close("config changed");
-            backoff.reset();
-            wake();
+            reconnect();
+        } else if (ACTION_WATCHDOG.equals(action) && client != null
+                && PingPolicy.watchdogShouldReconnect(SystemClock.elapsedRealtime() - lastFrameAt)) {
+            reconnect();
         }
         return START_STICKY;
     }
 
+    private synchronized void shutdown() {
+        worker = null;
+        generation++;
+        if (client != null) client.cancel();
+        client = null;
+        if (session != null) session.disconnect(State.OFFLINE, 0);
+        notifyAll();
+        cancelWatchdog();
+    }
+
     @Override
     public void onDestroy() {
-        running = false;
-        wake();
-        WsClient c = client;
-        if (c != null) c.close("destroy");
-        cancelWatchdog();
+        shutdown();
         unregisterNetworkCallback();
         super.onDestroy();
     }
@@ -162,120 +143,153 @@ public final class HubService extends Service {
 
     // --- connection loop ----------------------------------------------------
 
-    private void loop() {
-        while (running) {
-            if (!prefs.enabled()) {
-                prefs.setStatus(Prefs.STATUS_STOPPED, "");
-                updateStatusNotification("Đã tắt trong cài đặt");
-                waitMs(UNCONFIGURED_RETRY_MS);
-                continue;
-            }
-            HubUrl url;
-            String token = tokenStore.get();
-            try {
-                url = HubUrl.parse(prefs.hubUrl());
-            } catch (IllegalArgumentException e) {
-                prefs.setStatus(Prefs.STATUS_UNCONFIGURED, e.getMessage());
-                updateStatusNotification("Chưa cấu hình hub URL");
-                waitMs(UNCONFIGURED_RETRY_MS);
-                continue;
-            }
-            if (token == null || token.isEmpty()) {
-                prefs.setStatus(Prefs.STATUS_UNCONFIGURED, "Chưa nhập app token");
-                updateStatusNotification("Chưa nhập app token");
-                waitMs(UNCONFIGURED_RETRY_MS);
-                continue;
-            }
+    private void reconnect() {
+        generation++;
+        if (client != null) client.cancel();
+        client = null;
+        backoff.reset();
+        State next = currentNetwork == null ? State.OFFLINE : session.connecting();
+        session.disconnect(next, 0);
+        updateStatusNotification(prefs.connectionStatus().state.labelVi);
+        notifyAll();
+    }
 
-            WsClient c = new WsClient(url, token);
-            client = c;
-            try {
-                updateStatusNotification("Đang kết nối tới " + url.host + "…");
-                c.connect();
-                backoff.reset();
-                awaitingPong = false;
-                lastPongAt.set(System.currentTimeMillis());
-                c.sendText("{\"type\":\"hello\",\"device\":"
-                        + Json.quote(deviceName())
-                        + ",\"deviceId\":" + Json.quote(deviceName())
-                        + ",\"since\":" + prefs.lastAlertTs() + "}");
-                prefs.setStatus(Prefs.STATUS_CONNECTED, "");
-                updateStatusNotification("Đã kết nối " + url.host);
-                Thread pinger = startPinger(c);
-                try {
-                    c.readLoop(new WsClient.Listener() {
-                        @Override public void onText(String message) {
-                            withWakeLock(() -> handleMessage(c, url, token, message));
-                        }
-                        @Override public void onPong() {
-                            awaitingPong = false;
-                            lastPongAt.set(System.currentTimeMillis());
-                        }
-                        @Override public void onCloseFrame(int code, String reason) {
-                            prefs.setStatus(Prefs.STATUS_RECONNECTING,
-                                    "Hub đóng kết nối (" + code + ") " + reason);
-                        }
-                    });
-                } finally {
-                    pinger.interrupt();
-                }
-                if (running) {
-                    prefs.setStatus(Prefs.STATUS_RECONNECTING, "Kết nối đã đóng");
-                }
-            } catch (Exception e) {
-                if (running) {
-                    String msg = e.getMessage() == null ? e.toString() : e.getMessage();
-                    prefs.setStatus(Prefs.STATUS_RECONNECTING, msg);
-                    updateStatusNotification("Mất kết nối, đang thử lại…");
-                }
-            } finally {
-                c.close("loop end");
-                if (client == c) client = null;
+    private boolean current(long version) {
+        return worker == Thread.currentThread() && generation == version;
+    }
+
+    private void waitUntil(long version, long deadline) {
+        while (current(version)) {
+            long remaining = deadline - SystemClock.elapsedRealtime();
+            if (remaining <= 0) return;
+            try { wait(remaining); }
+            catch (InterruptedException ignored) { return; }
+        }
+    }
+
+    private void loop() {
+        while (true) {
+            long version;
+            synchronized (this) {
+                if (worker != Thread.currentThread()) return;
+                version = generation;
             }
-            if (running) {
-                waitMs(backoff.nextDelayMs(random));
+            HubUrl parsed;
+            try { parsed = HubUrl.parse(prefs.hubUrl()); }
+            catch (IllegalArgumentException ignored) { parsed = null; }
+            String token = tokenStore.get();
+            ConnectivityManager cm = getSystemService(ConnectivityManager.class);
+            Network network = cm == null ? null : cm.getActiveNetwork();
+            State idle = !prefs.enabled() ? State.DISABLED
+                    : parsed == null || token == null || token.isEmpty() ? State.UNCONFIGURED
+                    : network == null ? State.OFFLINE : null;
+            WsClient c = idle == null ? new WsClient(parsed, token) : null;
+            synchronized (this) {
+                if (!current(version)) continue;
+                currentNetwork = network;
+                if (idle != null) {
+                    session.disconnect(idle, 0);
+                    updateStatusNotification(idle.labelVi);
+                    waitUntil(version, SystemClock.elapsedRealtime() + IDLE_RECHECK_MS);
+                    continue;
+                }
+                client = c;
+                lastFrameAt = SystemClock.elapsedRealtime();
+                awaitingPong = false;
+                session.begin(c);
+                updateStatusNotification(prefs.connectionStatus().state.labelVi);
+            }
+            try {
+                connectAndRead(c, parsed, token);
+            } catch (Exception ignored) {
+                // Exceptions and close reasons may contain server-controlled or private data.
+            } finally {
+                c.cancel();
+            }
+            synchronized (this) {
+                if (!current(version)) continue;
+                client = null;
+                long deadline = SystemClock.elapsedRealtime() + backoff.nextDelayMs(random);
+                session.disconnect(State.RECONNECTING, deadline);
+                updateStatusNotification(State.RECONNECTING.labelVi);
+                waitUntil(version, deadline);
             }
         }
     }
 
+    private void connectAndRead(WsClient c, HubUrl url, String token) throws Exception {
+        c.connect();
+        synchronized (this) {
+            if (client != c || !prefs.enabled()) return;
+            session.helloSent(c, SystemClock.elapsedRealtime());
+        }
+        Thread pinger = startPinger(c);
+        try {
+            c.sendText("{\"type\":\"hello\",\"device\":"
+                    + Json.quote(deviceName())
+                    + ",\"deviceId\":" + Json.quote(deviceName())
+                    + ",\"since\":" + prefs.lastAlertTs() + "}");
+            c.readLoop(new WsClient.Listener() {
+                @Override public void onText(String message) {
+                    withWakeLock(() -> handleMessage(c, url, token, message));
+                }
+                @Override public void onPing() {
+                    synchronized (HubService.this) {
+                        if (client == c) lastFrameAt = SystemClock.elapsedRealtime();
+                    }
+                }
+                @Override public void onPong() { pong(c); }
+                @Override public void onCloseFrame(int code, String reason) {}
+            });
+        } finally {
+            pinger.interrupt();
+        }
+    }
+
+    private synchronized void pong(WsClient c) {
+        if (client != c) return;
+        lastFrameAt = SystemClock.elapsedRealtime();
+        awaitingPong = false;
+    }
+
     private Thread startPinger(WsClient c) {
         Thread t = new Thread(() -> {
-            while (running && c.isOpen() && !Thread.currentThread().isInterrupted()) {
-                try {
-                    Thread.sleep(PingPolicy.pingIntervalMs(isCellular()));
-                } catch (InterruptedException e) {
-                    return;
-                }
-                if (!c.isOpen()) return;
-                try {
-                    // Plain-text frame: DO auto-response answers "__pong"
-                    // without waking the Durable Object.
-                    withWakeLock(() -> {
-                        try { c.sendText(PingPolicy.PING_FRAME); }
-                        catch (Exception e) { throw new RuntimeException(e); }
-                    });
-                    pingSentAt.set(System.currentTimeMillis());
-                    awaitingPong = true;
-                } catch (Exception e) {
-                    c.close("ping send failed");
-                    return;
-                }
-                // Wait for the pong with a hard deadline.
-                long deadline = System.currentTimeMillis() + PingPolicy.PONG_TIMEOUT_MS;
-                while (awaitingPong && System.currentTimeMillis() < deadline) {
-                    try {
-                        Thread.sleep(500);
-                    } catch (InterruptedException e) {
+            try {
+                Thread.sleep(ConnectionStatus.Session.HELLO_TIMEOUT_MS);
+                synchronized (this) {
+                    if (client != c) return;
+                    if (session.helloExpired(c, SystemClock.elapsedRealtime())) {
+                        c.cancel();
                         return;
                     }
                 }
-                if (awaitingPong && client == c) {
-                    // Half-open connection: force reconnect.
-                    prefs.setStatus(Prefs.STATUS_RECONNECTING, "Không nhận pong trong 15s");
-                    c.close("pong timeout");
-                    return;
+                long firstWait = PingPolicy.pingIntervalMs(isCellular())
+                        - ConnectionStatus.Session.HELLO_TIMEOUT_MS;
+                Thread.sleep(firstWait);
+                while (c.isOpen()) {
+                    synchronized (this) {
+                        if (client != c) return;
+                        awaitingPong = true; // arm before writing, even loopback can reply immediately
+                    }
+                    withWakeLock(() -> {
+                        try { c.sendText(PingPolicy.PING_FRAME); }
+                        catch (Exception e) { c.cancel(); }
+                    });
+                    long deadline = SystemClock.elapsedRealtime() + PingPolicy.PONG_TIMEOUT_MS;
+                    while (true) {
+                        synchronized (this) {
+                            if (client != c) return;
+                            if (!awaitingPong) break;
+                            if (SystemClock.elapsedRealtime() >= deadline) {
+                                c.cancel();
+                                return;
+                            }
+                        }
+                        Thread.sleep(500);
+                    }
+                    Thread.sleep(PingPolicy.pingIntervalMs(isCellular()));
                 }
-            }
+            } catch (InterruptedException ignored) { /* reader finished */ }
         }, "hub-ping");
         t.setDaemon(true);
         t.start();
@@ -285,13 +299,14 @@ public final class HubService extends Service {
     // --- message handling -----------------------------------------------------
 
     private void handleMessage(WsClient c, HubUrl url, String token, String message) {
-        if (PingPolicy.PONG_FRAME.equals(message)) {
-            awaitingPong = false;
-            lastPongAt.set(System.currentTimeMillis());
-            return;
+        synchronized (this) {
+            if (client != c || !c.isOpen()) return;
+            lastFrameAt = SystemClock.elapsedRealtime();
+            if (PingPolicy.PONG_FRAME.equals(message)) {
+                awaitingPong = false;
+                return;
+            }
         }
-        // Any inbound frame proves the path is alive.
-        lastPongAt.set(System.currentTimeMillis());
         Map<String, Object> m;
         try {
             m = Json.parseObject(message);
@@ -306,9 +321,19 @@ public final class HubService extends Service {
             return;
         }
         if ("pong".equals(type)) {
-            awaitingPong = false;
-            lastPongAt.set(System.currentTimeMillis());
+            pong(c);
             return;
+        }
+        synchronized (this) {
+            if (client != c || !c.isOpen()) return;
+            if ("hello-ok".equals(type) && session.helloOk(c, SystemClock.elapsedRealtime())) {
+                backoff.reset();
+                prefs.markConnected(System.currentTimeMillis());
+                updateStatusNotification(State.CONNECTED.labelVi);
+            } else if ("ack-ok".equals(type) || "ack-error".equals(type)) {
+                session.ackReply(c, Json.str(m, "id"), "ack-ok".equals(type),
+                        SystemClock.elapsedRealtime());
+            }
         }
         if (!"alert".equals(type)) return;
 
@@ -321,9 +346,12 @@ public final class HubService extends Service {
         long shownAt = System.currentTimeMillis();
         long serverTime = AlertTime.serverTime(m.get("ts"), shownAt);
         long eventTime = AlertTime.eventTime(serverTime, shownAt);
-        if (serverTime > 0) prefs.setLastAlertTs(serverTime);
-
-        boolean isNew = dedupe.checkAndAdd(id);
+        boolean isNew;
+        synchronized (this) {
+            if (client != c || !prefs.enabled()) return;
+            isNew = dedupe.checkAndAdd(id);
+            prefs.recordRemoteTime(serverTime, isNew ? eventTime : 0);
+        }
         boolean suppressed = false;
         if (isNew) {
             boolean posted = Notifier.showAlert(this, id, kind, title, body,
@@ -345,7 +373,12 @@ public final class HubService extends Service {
                 + (suppressed ? ",\"suppressed\":true" : "")
                 + "}";
         try {
+            long sentAt = SystemClock.elapsedRealtime();
             c.sendText(payload);
+            // This reader processes ack-ok serially. Failed sends never enter the map.
+            synchronized (this) {
+                if (client == c) session.ackSent(c, id, sentAt);
+            }
         } catch (Exception e) {
             // Fallback: POST /ack on a side thread so the reader never blocks.
             Thread t = new Thread(() -> postAck(url, token, payload), "hub-ack-http");
@@ -401,26 +434,6 @@ public final class HubService extends Service {
         if (nm != null) {
             nm.notify(Notifier.statusNotificationId(),
                     Notifier.statusNotification(this, text));
-        }
-    }
-
-    private void waitMs(long ms) {
-        synchronized (wakeLock) {
-            if (wakeRequested) {
-                wakeRequested = false;
-                return;
-            }
-            try {
-                wakeLock.wait(ms);
-            } catch (InterruptedException ignored) { /* re-check loop conditions */ }
-            wakeRequested = false;
-        }
-    }
-
-    private void wake() {
-        synchronized (wakeLock) {
-            wakeRequested = true;
-            wakeLock.notifyAll();
         }
     }
 
@@ -481,41 +494,25 @@ public final class HubService extends Service {
         networkCallback = new ConnectivityManager.NetworkCallback() {
             @Override
             public void onAvailable(Network network) {
-                Network previous = currentNetwork;
-                currentNetwork = network;
-                backoff.reset();
-                wake();
-                // Wi-Fi <-> 4G switch: the old socket is bound to a dead
-                // path even if TCP has not noticed yet. Close it now so
-                // reconnect happens in seconds, not after pong timeout.
-                if (previous != null && !previous.equals(network)) {
-                    WsClient c = client;
-                    if (c != null && c.isOpen()) {
-                        withWakeLock(() -> c.close("network switch"));
-                    }
+                synchronized (HubService.this) {
+                    if (network.equals(currentNetwork)) return;
+                    currentNetwork = network;
+                    if (worker != null) reconnect();
                 }
             }
 
             @Override
             public void onLost(Network network) {
-                if (network.equals(currentNetwork)) {
+                synchronized (HubService.this) {
+                    if (!network.equals(currentNetwork)) return;
                     currentNetwork = null;
-                    WsClient c = client;
-                    if (c != null && c.isOpen()) {
-                        withWakeLock(() -> c.close("network lost"));
-                    }
+                    if (worker != null) reconnect();
                 }
             }
         };
         try {
-            // Default-network callback tracks exactly the network our
-            // socket would use, including Wi-Fi/4G handovers.
             cm.registerDefaultNetworkCallback(networkCallback);
-        } catch (Exception e) {
-            try {
-                cm.registerNetworkCallback(new NetworkRequest.Builder().build(), networkCallback);
-            } catch (Exception ignored) { /* backoff alone still works */ }
-        }
+        } catch (Exception ignored) { /* worker also checks the active network each attempt */ }
     }
 
     private void unregisterNetworkCallback() {

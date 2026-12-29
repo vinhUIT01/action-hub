@@ -77,6 +77,10 @@ public final class WsClient {
     public void connect() throws IOException {
         SSLSocket s = (SSLSocket) socketFactory.createSocket();
         socket = s;
+        if (closed) {
+            closeSocketQuietly();
+            throw new IOException("websocket đã đóng");
+        }
         s.connect(new InetSocketAddress(url.host, url.port), CONNECT_TIMEOUT_MS);
         // Hostname verification + SNI (SSLSocket does SNI from the host when
         // created via createSocket(host, port); here set params explicitly).
@@ -109,6 +113,7 @@ public final class WsClient {
         req.append("Sec-WebSocket-Version: 13\r\n");
         req.append("Authorization: Bearer ").append(token).append("\r\n");
         req.append("\r\n");
+        if (closed) throw new IOException("websocket đã đóng");
         out.write(req.toString().getBytes(StandardCharsets.US_ASCII));
         out.flush();
 
@@ -190,8 +195,20 @@ public final class WsClient {
         random.nextBytes(maskKey);
         byte[] frame = WsFrame.encode(opcode, payload, true, maskKey);
         synchronized (writeLock) {
+            if (closed) throw new IOException("websocket đã đóng");
             o.write(frame);
             o.flush();
+        }
+    }
+
+    /** Invalidate writes immediately. TLS shutdown must never block a lifecycle callback. */
+    public void cancel() {
+        if (closed) return;
+        closed = true;
+        if (socket != null) {
+            Thread t = new Thread(this::closeSocketQuietly, "hub-close");
+            t.setDaemon(true);
+            t.start();
         }
     }
 

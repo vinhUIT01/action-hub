@@ -8,8 +8,14 @@ Các nhánh Android nối tiếp nhau. Khi merge, giữ lịch sử commit hoặ
 - Lưu tối đa 100 bản ghi duy nhất, chỉ gồm ID, loại, thời điểm, kênh và trạng thái đọc. Đọc được dữ liệu bốn trường cũ, bỏ dòng log trùng, mặc định chưa đọc. Không sửa cấu hình, KeyStore, mức thông báo hoặc Worker.
 - Đã chạy `cd android && ./build.sh && ./check.sh` (150 kiểm thử, gồm TLS loopback, kiểm tra quyền, chữ ký và APK), `node worker/test.mjs` từ gốc. Xem GitHub Actions trên PR để biết kết quả CI của từng SHA.
 
+## 2. WebSocket · `ui/android-websocket` → `ui/android-history`
+
+- [PR 1](https://github.com/vinhUIT01/action-hub/pull/1) đã xanh tại `77e7a7c`.
+- Trạng thái sống trong phiên dịch vụ. Chỉ hiện đã kết nối khi nhận `hello-ok` trên socket hiện hành. Lưu mốc kết nối và cảnh báo từ hub riêng với thao tác thử trên máy. Hiển thị số lần thử lại thực tế trong phiên, thời gian đếm ngược theo lịch backoff và độ trễ khứ hồi ACK khi khớp ID. Không hiển thị host hoặc lỗi thô.
+- Vẫn giữ `hello/deviceId/since`, ping/pong, ACK và POST dự phòng, chống trùng, kênh và cấu hình. Thiết bị mất mạng chờ mạng trở lại. Sau khi tiến trình chết không khôi phục trạng thái đang kết nối từ tệp.
+- Build và kiểm tra chữ ký thành công. 150 kiểm thử JVM cùng 18 kiểm thử trạng thái đã qua. CI của nhánh chạy thêm bộ Worker.
+
 ## Tiếp tục
 
-1. Bổ sung trạng thái WebSocket, lịch thử lại và độ trễ từ ACK khớp ID.
-2. Dựng giao diện tiếng Việt, kiểm tra cài đè cùng chữ ký với dữ liệu giả, chụp màn hình.
-3. Đồng bộ giao diện ở repo `vinhUIT01/action-hub-ios`. Không triển khai hub hay thay token.
+1. Dựng giao diện tiếng Việt, kiểm tra cài đè cùng chữ ký với dữ liệu giả, chụp màn hình.
+2. Theo dõi [PR iOS](https://github.com/vinhUIT01/action-hub-ios/pull/1) và kiểm tra ảnh từ máy ảo. Không triển khai hub hay thay token.
