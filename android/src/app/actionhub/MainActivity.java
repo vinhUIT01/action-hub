@@ -187,7 +187,7 @@ public final class MainActivity extends Activity {
             try {
                 startActivity(i);
             } catch (Exception e) {
-                toast("Không mở được màn hình pin: " + e.getMessage());
+                toast("Không mở được màn hình pin");
             }
         });
         root.addView(battery);
@@ -216,7 +216,7 @@ public final class MainActivity extends Activity {
         try {
             parsed = HubUrl.parse(rawUrl);
         } catch (IllegalArgumentException e) {
-            toast(e.getMessage());
+            toast("URL hub không hợp lệ. Hãy nhập địa chỉ HTTPS.");
             return;
         }
         prefs.setHubUrl(parsed.baseDisplay());
@@ -227,37 +227,29 @@ public final class MainActivity extends Activity {
             try {
                 tokenStore.put(token);
             } catch (Exception e) {
-                toast("Không lưu được token (KeyStore): " + e.getMessage());
+                toast("Không lưu được token (KeyStore)");
                 return;
             }
             tokenField.setText("");
             tokenField.setHint("Đã lưu token — để trống nếu không đổi");
         }
-        toast("Đã lưu. Websocket: " + parsed.wsDisplay());
+        toast("Đã lưu cấu hình");
         if (prefs.enabled()) HubService.restart(this);
         refreshStatus();
     }
 
     private void refreshStatus() {
         if (statusText == null) return;
-        String status = prefs.status();
-        String label;
-        switch (status) {
-            case Prefs.STATUS_CONNECTED: label = "Đã kết nối"; break;
-            case Prefs.STATUS_RECONNECTING: label = "Đang kết nối lại…"; break;
-            case Prefs.STATUS_UNCONFIGURED: label = "Chưa cấu hình đủ"; break;
-            default: label = "Đã tắt";
+        ConnectionStatus s = prefs.connectionStatus();
+        StringBuilder sb = new StringBuilder(s.state.labelVi);
+        sb.append("\nKết nối gần nhất: ").append(s.lastConnectedAt > 0 ? fmtTime(s.lastConnectedAt) : "—");
+        sb.append("\nCảnh báo từ hub gần nhất: ").append(s.lastAlertAt > 0 ? fmtTime(s.lastAlertAt) : "—");
+        sb.append("\nSố lần kết nối lại trong phiên: ").append(s.retryCount);
+        if (s.retryAtElapsed > 0) {
+            sb.append(" · Thử lại sau ").append(s.retrySeconds(android.os.SystemClock.elapsedRealtime()))
+                    .append(" giây");
         }
-        StringBuilder sb = new StringBuilder(label);
-        long since = prefs.statusSince();
-        if (since > 0) sb.append(" (từ ").append(fmtTime(since)).append(')');
-        String err = prefs.lastError();
-        if (err != null && !err.isEmpty()) sb.append("\nLỗi gần nhất: ").append(err);
-        if (!prefs.hubUrl().isEmpty()) {
-            try {
-                sb.append("\n").append(HubUrl.parse(prefs.hubUrl()).wsDisplay());
-            } catch (IllegalArgumentException ignored) { /* shown via status */ }
-        }
+        sb.append("\nĐộ trễ ACK: ").append(s.ackRttMs >= 0 ? s.ackRttMs + " ms" : "—");
         sb.append("\nToken: ").append(tokenStore.hasToken() ? "đã lưu" : "chưa có");
         statusText.setText(sb.toString());
 
