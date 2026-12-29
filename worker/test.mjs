@@ -345,6 +345,78 @@ assert.ok(sw.includes("'/ack'")); // ACK khi hiện
 res = await worker.fetch(req("/nope", { method: "GET" }), env);
 assert.equal(res.status, 404);
 
+// PWA scripts must parse as served, including template literal escaping.
+const pageScript = indexHtml.split("<script>")[1].split("</script>")[0];
+new Function(pageScript);
+new Function(sw);
+assert.ok(sw.includes("remember(data, false)"));
+assert.ok(pageScript.includes("museActionRelayToken"));
+assert.ok(pageScript.includes("museActionDevice"));
+assert.ok(pageScript.includes("museActionAutoSubscribe"));
+
+// Upgrade with an existing opt-out must preserve credentials and device.
+{
+  const values = new Map([
+    ["museActionRelayToken", crypto.randomUUID()],
+    ["museActionDevice", "Demo"],
+    ["museActionAutoSubscribe", "0"],
+  ]);
+  const fields = new Map();
+  const document = { querySelector(selector) {
+    if (!fields.has(selector)) fields.set(selector, { addEventListener() {} });
+    return fields.get(selector);
+  } };
+  const init = pageScript.slice(0, pageScript.indexOf("const el ="));
+  new Function("document", "localStorage", "sessionStorage", "Notification", "navigator", init)(
+    document, { getItem: key => values.get(key) }, { removeItem() {} },
+    { permission: "granted" }, { serviceWorker: {} },
+  );
+  assert.equal(fields.get("#token").value, values.get("museActionRelayToken"));
+  assert.equal(fields.get("#device").value, "Demo");
+  assert.equal(fields.get("#log").textContent.includes("đã tắt đăng ký"), true);
+}
+
+// Exercise the actual shared storage code against a minimal transaction stub.
+{
+  let stored = [];
+  const db = {
+    transaction() {
+      const tx = { objectStore: () => ({
+        get() {
+          const request = { result: structuredClone(stored) };
+          queueMicrotask(() => { request.onsuccess(); tx.oncomplete(); });
+          return request;
+        },
+        put(items) { stored = structuredClone(items); },
+      }) };
+      return tx;
+    },
+  };
+  const shared = pageScript.slice(0, pageScript.indexOf("var logEl"));
+  const { remember, historyStore } = new Function("indexedDB", shared +
+    "return {remember, historyStore};")({
+    open() {
+      const request = { result: db };
+      queueMicrotask(() => request.onsuccess());
+      return request;
+    },
+  });
+  await remember({ id: "a", ts: 10 }, false);
+  await historyStore(items => { items[0].read = true; });
+  await remember({ id: "b", ts: 11 }, true);
+  await remember({ id: "c", ts: 9 }, true);
+  assert.deepEqual(stored.map(a => a.id), ["b", "a", "c"]);
+  await remember({ id: "a", ts: 12 }, true);
+  await remember({ id: "a", ts: 1 }, false);
+  assert.deepEqual(stored.map(a => a.id), ["a", "b", "c"]);
+  assert.equal(stored[0].read, true);
+  await historyStore(items => {
+    for (let ts = 13; ts <= 213; ts++) items.push({ id: String(ts), ts });
+  });
+  assert.equal(stored.length, 200);
+  assert.equal(stored[0].ts, 213);
+}
+
 // Unsubscribe xoá cả sub lẫn ack index
 res = await worker.fetch(req("/unsubscribe", {
   token: "relay-test-token",
@@ -403,6 +475,16 @@ assert.equal(isAllowedPushEndpoint("https://notify.windows.com/x"), false);
   const hub = new Hub(ctx, { APP_TOKEN: "t", SUBSCRIPTIONS: {
     async put() {}, async get() { return null; },
   }});
+  // Node returns 501 after successful authentication (no WebSocketPair).
+  for (const [value, expected] of [["t", 501], ["wrong", 401]]) {
+    const response = await hub.fetch(new Request("https://example.invalid/ws", {
+      headers: {
+        Upgrade: "websocket",
+        "Sec-WebSocket-Protocol": "action-v1, auth." + bytesToB64u(new TextEncoder().encode(value)),
+      },
+    }));
+    assert.equal(response.status, expected);
+  }
   assert.equal(autoPair.request, "__ping");
   assert.equal(autoPair.response, "__pong");
 

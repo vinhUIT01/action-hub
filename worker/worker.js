@@ -367,13 +367,19 @@ export class Hub {
       // vào log, nên companion app phải dùng header.
       const headerOk = await authorized(request, this.env.APP_TOKEN);
       const queryOk = !headerOk && await timingSafeEqual(url.searchParams.get("token") || "", this.env.APP_TOKEN || "");
-      if (!headerOk && !queryOk) return json({ ok: false, error: "unauthorized" }, 401);
+      // Browser clients offer a credential separately. Echo only the public protocol.
+      const offered = request.headers.get("Sec-WebSocket-Protocol") || "";
+      const browser = /^action-v1, *auth\.([A-Za-z0-9_-]+)$/.exec(offered);
+      const browserOk = browser && this.env.APP_TOKEN && await timingSafeEqual(
+        browser[1], bytesToB64u(new TextEncoder().encode(this.env.APP_TOKEN)),
+      );
+      if (!headerOk && !queryOk && !browserOk) return json({ ok: false, error: "unauthorized" }, 401);
       if (typeof WebSocketPair === "undefined") {
         return json({ ok: false, error: "websocket not available in this runtime" }, 501);
       }
       const pair = new WebSocketPair();
       this.ctx.acceptWebSocket(pair[1]);
-      return new Response(null, { status: 101, webSocket: pair[0] });
+      return new Response(null, { status: 101, headers: browserOk ? { "Sec-WebSocket-Protocol": "action-v1" } : {}, webSocket: pair[0] });
     }
 
     return json({ ok: false, error: "not found" }, 404);
@@ -606,7 +612,49 @@ async function handleUnsubscribe(request, env) {
 // SW dedupe theo data.id: seen-ids lưu trong Cache API (entry /seen-ids.json),
 // ack config (ackToken + device) ở /ack-config.json, page gửi qua postMessage
 // lúc subscribe. Không dùng IndexedDB cho việc nhỏ này.
+const HISTORY = `
+let database;
+function historyStore(change) {
+  if (!database) database = new Promise((resolve, reject) => {
+    const request = indexedDB.open('action-history', 1);
+    request.onupgradeneeded = () => request.result.createObjectStore('feed');
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  return database.then(db => new Promise((resolve, reject) => {
+    const tx = db.transaction('feed', change ? 'readwrite' : 'readonly');
+    const store = tx.objectStore('feed');
+    const request = store.get('items');
+    let items;
+    request.onsuccess = () => {
+      items = request.result || [];
+      if (change) {
+        change(items);
+        items.sort((a,b) => b.ts - a.ts);
+        items.splice(200);
+        store.put(items, 'items');
+      }
+    };
+    tx.oncomplete = () => resolve(items);
+    tx.onabort = () => reject(tx.error);
+  }));
+}
+function remember(alert, socket) {
+  return historyStore(items => {
+    const prior = items.find(item => item.id === alert.id);
+    // Hub timestamps are monotonic. Prefer them over the push copy.
+    if (prior) {
+      if (socket) prior.ts = alert.ts;
+      return;
+    }
+    const {id, kind, ts, body} = alert;
+    items.unshift({id, kind, ts, body, read:false});
+  });
+}
+`;
+
 const SW = `
+${HISTORY}
 var CACHE = 'muse-action-v1';
 var VIBRATE = {
   approval: [300, 100, 300, 100, 300],
@@ -641,6 +689,15 @@ self.addEventListener('push', function (event) {
   var data = {};
   try { data = event.data ? event.data.json() : {}; } catch (e) {}
   var id = data.id || ('no-id-' + Date.now());
+  if (data.id && Number.isFinite(data.ts)) {
+    event.waitUntil(remember(data, false).then(() => {
+      if (typeof BroadcastChannel === 'function') {
+        const updates = new BroadcastChannel('action-feed');
+        updates.postMessage('refresh');
+        updates.close();
+      }
+    }).catch(() => {}));
+  }
   event.waitUntil(cacheGet('/seen-ids.json').then(function (seen) {
     seen = Array.isArray(seen) ? seen : [];
     if (seen.indexOf(id) !== -1) return null; // retry cùng id: không hiện lại
@@ -691,30 +748,72 @@ const INDEX = `<!doctype html><html lang="vi"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icon.svg">
-<meta name="theme-color" content="#111111">
-<title>Muse ACTION</title>
-<body style="font-family:system-ui;max-width:34rem;margin:2rem auto;padding:0 1rem;line-height:1.5">
-<h1>Muse ACTION</h1>
-<p>Đăng ký thiết bị này nhận chuông <b>approval / manual / decision</b> qua Web Push.
-Đây là chuông báo việc cần anh xử lý, không phải kênh dữ liệu.</p>
-<p style="background:#fff8e1;border:1px solid #e0c36a;padding:.6rem .8rem">
-<b>Cài app:</b> trên Android/Chrome chọn menu ⋮ → “Cài đặt ứng dụng” / “Thêm vào màn hình chính”.
-Trên iPhone/iPad bắt buộc Share → “Add to Home Screen” rồi mở từ icon đó thì Web Push mới hoạt động.</p>
-<label>Relay token (lưu trong localStorage của riêng profile trình duyệt này để lần sau khỏi nhập lại)<br>
-<input id="token" type="password" autocomplete="current-password" style="width:100%;padding:.6rem"></label>
-<p style="font-size:.9em;margin:.4rem 0">Token chỉ lưu trên máy/profile trình duyệt này, không gửi đi đâu ngoài hub này khi đăng ký/gửi test.
-Ai dùng được profile trình duyệt này đều đọc được token đã lưu; máy dùng chung thì bấm “Xoá token đã lưu” sau khi dùng.
-Nếu đã cho phép thông báo và có token đã lưu, mở lại trang này sẽ tự đăng ký lại, không cần bấm nút.</p>
-<label>Tên thiết bị (để phân biệt ACK, cũng lưu local để khỏi nhập lại)<br>
-<input id="device" type="text" placeholder="vd: poco-f5-web" style="width:100%;padding:.6rem"></label>
-<p><button id="subscribe">Bật thông báo</button>
-<button id="unsubscribe">Tắt đăng ký</button>
-<button id="test">Gửi test</button>
-<button id="clear-token">Xoá token đã lưu</button></p>
-<pre id="log" style="white-space:pre-wrap"></pre>
+<meta name="theme-color" content="#14253c">
+<title>Action Hub</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f2f5f8;color:#14253c;font:15px/1.5 system-ui,sans-serif}
+main{width:min(1080px,92%);margin:auto;padding:26px 0}
+header,.line,summary{display:flex;align-items:center;gap:12px;justify-content:space-between;flex-wrap:wrap}
+h1,h2,p{margin:0}h1{font-size:23px;letter-spacing:-.9px}h2{font-size:19px}
+img{vertical-align:middle;margin-right:10px;width:40px}
+button,input{font:inherit;border:1px solid #d7dfe8;border-radius:10px;background:white;color:inherit;padding:10px 14px}
+button,summary{cursor:pointer;font-weight:600}
+button:hover,summary:hover{filter:brightness(.94);text-decoration:underline}
+.primary{background:#2256ce;color:white;border-color:transparent}
+section,details{background:white;border:1px solid #dfe5ed;border-radius:18px;padding:21px;box-shadow:0 3px 8px #132b5105}
+#panel{margin:24px 0;background:radial-gradient(ellipse at right top,#264d73,transparent 70%),#14253c;color:white;border:0;padding:24px}
+#state,.badge{font-size:13px;border-radius:8px;padding:4px 10px;background:#344961;color:white;font-weight:650}
+#state:before{content:"● ";color:#ffbf43}#state[data-live=true]:before{color:#53edbf}
+.metrics,.layout{display:grid;gap:20px;grid-template-columns:repeat(4,1fr)}
+.metrics{border-top:1px solid #ffffff30;margin-top:20px;padding-top:18px;font-size:13px;color:#c4d4e7}
+.metrics b{display:block;font-size:16px;color:white;margin-top:4px;font-variant-numeric:tabular-nums}
+.layout{grid-template-columns:1fr 330px;align-items:start}
+small,p,label,time,#log{font-size:13px;color:#586981}
+p,label,#log:not(:empty){display:block;margin-top:14px;overflow-wrap:anywhere}
+input{display:block;width:100%;margin:5px 0 14px;font-size:16px;color:#14253c}
+aside{display:grid;gap:14px}summary{font-size:16px}summary:after{content:"+"}details[open] summary:after{content:"−"}
+.link{color:#2256ce;font-size:13px;padding:8px 0;border:0}
+h3{font-size:13px;color:#586981;margin:22px 0 0;background:#f3f6fa;padding:7px 12px;border-radius:8px}
+.row{display:block;text-align:left;width:100%;border:0;border-bottom:1px solid #ebeff5;border-radius:0;padding:17px 8px;font-weight:400;overflow-wrap:anywhere}
+.row:hover{background:#f7faff;text-decoration:none}
+.row .line{margin-bottom:7px;gap:6px}
+.unread{font-weight:600}.unread .line:before{content:"";width:8px;height:8px;background:#2256ce;border-radius:50%}
+.badge{margin-right:auto;color:#46566a;background:#edf1f5}
+.approval{color:#ad283e;background:#ffe6eb}.manual{color:#934500;background:#fff0ce}.decision{color:#6137aa;background:#eee7ff}.info{color:#086859;background:#dcf7ef}
+.empty{text-align:center;padding:52px 10px}.empty img{display:block;margin:0 auto 16px}
+@media(max-width:820px){.layout{grid-template-columns:1fr}.metrics{grid-template-columns:1fr 1fr;gap:14px}.metrics b{font-size:14px}section,details,#panel{padding:16px}main{padding:15px 0}#panel{margin:16px 0}time{font-size:12px}}
+</style>
+<body><main>
+<header><h1><img src="/icon.svg" alt="">Action Hub</h1><button class="primary" id="test">Gửi test</button></header>
+<section id="panel">
+<div class="line"><h2>WebSocket</h2><span id="state" role="status">Chưa kết nối</span></div>
+<div class="metrics">
+<div>Kết nối gần nhất<b id="last">—</b></div><div>Thông báo gần nhất<b id="latest">—</b></div>
+<div>Số lần kết nối lại<b id="tries">0</b></div><div>Phản hồi ACK<b id="ack">—</b></div>
+</div></section>
+<div class="layout"><section>
+<div class="line"><h2>Thông báo</h2><button class="link" id="all">Đọc tất cả</button></div>
+<small id="count"></small><div id="feed"></div>
+</section>
+<aside>
+<details id="socketSettings"><summary>Kết nối WebSocket</summary>
+<label>App token<input type="password" autocomplete="off" id="app"></label>
+<button class="primary" id="connect">Kết nối</button>
+<p>Chỉ dùng trong tab này. Web Push vẫn hoạt động độc lập khi đóng tab.</p></details>
+<details open><summary>Web Push</summary>
+<label>Tên thiết bị<input id="device" placeholder="Ví dụ: Điện thoại"></label>
+<label>Relay token<input id="token" type="password" autocomplete="current-password"></label>
+<div class="line"><button class="primary" id="subscribe">Bật thông báo</button><button id="unsubscribe">Tắt đăng ký</button></div>
+<p>Token và tên thiết bị được lưu trong trình duyệt để tự đăng ký lại khi đã cấp quyền. Ai dùng hồ sơ này cũng có thể đọc token và lịch sử.</p>
+<button class="link" id="clear-token">Xoá token đã lưu</button></details>
+<div role="status" id="log"></div>
+<details><summary>Cài đặt ứng dụng</summary><p>Android / Chrome → ⋮ → Cài đặt ứng dụng.</p><p>iPhone / iPad → Chia sẻ → Thêm vào màn hình chính. Mở từ biểu tượng đó để bật Web Push.</p></details>
+</aside></div></main>
 <script>
+${HISTORY}
 var logEl = document.querySelector('#log');
-function log(m) { logEl.textContent += m + '\\n'; }
+function log(m) { logEl.textContent = m + '\\n'; }
 function token() { return document.querySelector('#token').value.trim(); }
 function device() {
   return document.querySelector('#device').value.trim() || ('web-' + navigator.platform);
@@ -857,9 +956,159 @@ document.querySelector('#test').onclick = async function () {
       headers: { 'content-type': 'application/json', authorization: 'Bearer ' + token() },
       body: JSON.stringify({ kind: 'test', message: 'Test chuông Muse ACTION từ trang đăng ký.' })
     });
-    log('Test HTTP ' + res.status + ' ' + (await res.text()));
+    log(res.ok ? 'Đã gửi thông báo thử.' : 'Gửi thử thất bại · HTTP ' + res.status);
   } catch (e) { log('Lỗi: ' + e.message); }
 };
+const el = id => document.getElementById(id);
+const day = ts => new Date(ts).toLocaleDateString('vi-VN');
+const clock = ts => new Date(ts).toLocaleTimeString('vi-VN',{hour12:false});
+const stamp = ts => clock(ts) + ' · ' + day(ts);
+function relative(ts) {
+  const mins = Math.floor((Date.now()-ts)/60000);
+  if (mins < 1) return 'Vừa xong';
+  if (mins < 60) return mins + ' phút trước';
+  if (mins < 1440) return Math.floor(mins/60) + ' giờ trước';
+  return Math.floor(mins/1440) + ' ngày trước';
+}
+function element(tag, text, style) {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  if (style) node.className = style;
+  return node;
+}
+function render(items) {
+  const feed = el('feed');
+  const focus = document.activeElement.dataset.alert;
+  const unread = items.filter(a => !a.read).length;
+  el('count').textContent = unread + ' chưa đọc · Mới nhất trước · Lưu tối đa 200 trên máy';
+  el('all').disabled = !unread;
+  el('latest').textContent = items.length ? stamp(items[0].ts) : '—';
+  feed.replaceChildren();
+  if (!items.length) feed.innerHTML = '<div class="empty"><img src="/icon.svg" alt=""><b>Chưa có thông báo</b><p>Bật Web Push hoặc kết nối WebSocket để nhận chuông.</p></div>';
+  let group;
+  for (const a of items) {
+    if (day(a.ts) !== group) {
+      group = day(a.ts);
+      feed.append(element('h3',(group === day(Date.now()) ? 'Hôm nay · ' : '') + group));
+    }
+    const row = element('button','','row' + (a.read ? '' : ' unread'));
+    row.dataset.alert = a.id;
+    const line = element('span','','line');
+    const time = element('time', relative(a.ts) + ' · ' + clock(a.ts));
+    time.dateTime = new Date(a.ts).toISOString();
+    line.append(element('span',a.kind,'badge ' + a.kind),time);
+    row.append(line,document.createTextNode(a.body));
+    row.setAttribute('aria-pressed', String(a.read));
+    row.title = a.read ? 'Đánh dấu chưa đọc' : 'Đánh dấu đã đọc';
+    row.onclick = () => refresh(list => {
+      const item = list.find(x => x.id === a.id);
+      if (item) item.read = !a.read;
+    });
+    feed.append(row);
+    if (focus === a.id) row.focus({preventScroll:true});
+  }
+}
+const updates = typeof BroadcastChannel === 'function' && new BroadcastChannel('action-feed');
+function storageError() { log('Không truy cập được lịch sử trên máy.'); }
+function refresh(change) {
+  historyStore(change).then(items => {
+    render(items);
+    if (change && updates) updates.postMessage('refresh');
+  }).catch(storageError);
+}
+if (updates) updates.onmessage = () => refresh();
+el('all').onclick = () => refresh(items => items.forEach(a => a.read = true));
+document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+setInterval(() => { if (!document.hidden) refresh(); },30000);
+refresh();
+
+let socket, credential, retry, heartbeat, deadline, failures = 0, since = 0;
+const deviceId = 'web-' + crypto.randomUUID();
+function statusText(value, live=false) {
+  el('state').textContent = value;
+  el('state').dataset.live = live;
+}
+function stopSocket() {
+  clearTimeout(retry);
+  clearTimeout(deadline);
+  clearInterval(heartbeat);
+  const old = socket;
+  socket = null;
+  if (old) old.close();
+}
+function reconnect() {
+  stopSocket();
+  if (!credential || !navigator.onLine) {
+    statusText(navigator.onLine ? 'Chưa kết nối' : 'Ngoại tuyến');
+    return;
+  }
+  const delay = Math.min(30, 2 ** failures++);
+  statusText('Kết nối lại lúc ' + clock(Date.now()+delay*1000));
+  retry = setTimeout(openSocket,delay*1000);
+}
+function openSocket() {
+  if (!navigator.onLine) return reconnect();
+  if (failures) el('tries').textContent = Number(el('tries').textContent)+1;
+  statusText(failures ? 'Đang kết nối lại' : 'Đang kết nối');
+  const url = new URL('/ws',location.href);
+  url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const ws = socket = new WebSocket(url,['action-v1',credential]);
+  const pending = new Map();
+  deadline = setTimeout(reconnect,15000);
+  ws.onclose = () => { if (ws === socket) reconnect(); };
+  ws.onopen = () => {
+    if (ws === socket) ws.send(JSON.stringify({type:'hello',device:device(),deviceId,since}));
+  };
+  ws.onmessage = async event => {
+    if (socket !== ws) return;
+    if (event.data === '__pong') { clearTimeout(deadline); return; }
+    let a;
+    try { a = JSON.parse(event.data); } catch { return; }
+    if (a.type === 'hello-ok') {
+      failures = 0;
+      clearTimeout(deadline);
+      statusText('Đã kết nối',true);
+      el('last').textContent = stamp(Date.now());
+      heartbeat = setInterval(() => {
+        ws.send('__ping');
+        deadline = setTimeout(reconnect,10000);
+      },25000);
+    } else if (a.type === 'alert') {
+      try {
+        render(await remember(a,true));
+        if (updates) updates.postMessage('refresh');
+      } catch { storageError(); return; }
+      if (ws !== socket || ws.readyState !== 1) return;
+      since = Math.max(since,a.ts);
+      pending.set(a.id,performance.now());
+      if (pending.size > 200) pending.delete(pending.keys().next().value);
+      ws.send(JSON.stringify({type:'ack',id:a.id,shownAt:Date.now()}));
+    } else if (a.type === 'ack-ok' && pending.has(a.id)) {
+      el('ack').textContent = Math.round(performance.now()-pending.get(a.id)) + ' ms';
+      pending.delete(a.id);
+    }
+  };
+}
+el('connect').onclick = () => {
+  if (credential) {
+    credential = null;
+    reconnect();
+    el('app').disabled = false;
+    el('connect').textContent = 'Kết nối';
+    return;
+  }
+  const value = el('app').value.trim();
+  if (!value) return el('app').focus();
+  credential = 'auth.' + btoa(String.fromCharCode(...new TextEncoder().encode(value))).replaceAll('=','').replaceAll('/','_').replaceAll('+','-');
+  el('app').value = '';
+  el('app').disabled = true;
+  el('connect').textContent = 'Ngắt kết nối';
+  failures = 0;
+  openSocket();
+};
+window.addEventListener('offline',reconnect);
+window.addEventListener('online',reconnect);
+if (!navigator.onLine) reconnect();
 </script></body></html>`;
 
 const ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
