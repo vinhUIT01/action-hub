@@ -10,7 +10,7 @@ rm -rf build/gen/* build/classes/* build/dex/*
 $BT/aapt2 compile --dir res -o build/res.zip
 $BT/aapt2 link -o build/base.apk -I "$AJAR" --manifest AndroidManifest.xml \
   --java build/gen --min-sdk-version 29 --target-sdk-version 34 \
-  --version-code 1 --version-name 1.0 build/res.zip
+  build/res.zip
 find src build/gen -name '*.java' > build/sources.txt
 javac -source 17 -target 17 -Xlint:all -cp "$AJAR" -d build/classes @build/sources.txt
 $BT/d8 --lib "$AJAR" --min-api 29 --output build/dex $(find build/classes -name '*.class')

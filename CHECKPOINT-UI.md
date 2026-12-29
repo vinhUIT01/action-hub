@@ -19,3 +19,9 @@ Các nhánh Android nối tiếp nhau. Khi merge, giữ lịch sử commit hoặ
 
 1. Dựng giao diện tiếng Việt, kiểm tra cài đè cùng chữ ký với dữ liệu giả, chụp màn hình.
 2. Theo dõi [PR iOS](https://github.com/vinhUIT01/action-hub-ios/pull/1) và kiểm tra ảnh từ máy ảo. Không triển khai hub hay thay token.
+
+## 3. Giao diện và cập nhật · `ui/android-dashboard` → `ui/android-websocket`
+
+- [PR 2](https://github.com/vinhUIT01/action-hub/pull/2) đã xanh tại `f2b6087`. Ba màn hình dùng Android Views gốc. Cài đè bản 1.1 (code 2) dùng lại package, KeyStore alias và các khoá cấu hình. Để trống ô token sẽ giữ nguyên. Xoá token và đổi địa chỉ khi dùng lại token cần xác nhận.
+- Build, 168 kiểm thử Android và audit APK đã qua. Chạy thử nâng cấp và chụp ảnh bằng `android/test/device/check.sh` trên AVD trống. Kiểm tra artifact `android-inbox-screenshots` trên PR. Xem chi tiết trong `android/README.md`.
+- Không gỡ cài đặt trên máy người dùng, không cài APK ký tạm từ CI. Kiểm tra trên POCO/HyperOS và iPhone thật vẫn cần thiết cho hành vi nền.

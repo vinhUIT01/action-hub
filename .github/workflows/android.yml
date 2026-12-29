@@ -31,3 +31,44 @@ jobs:
           ./check.sh
       - name: Check Worker protocol
         run: node worker/test.mjs
+
+  upgrade:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      ANDROID_SERIAL: emulator-5554
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Build with a disposable CI signer
+        working-directory: android
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;35.0.0" \
+            platform-tools emulator "system-images;android-30;default;x86_64"
+          ./build.sh
+      - name: Verify in-place upgrade, history and screens on a clean AVD
+        working-directory: android
+        run: |
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          echo no | avdmanager create avd -n probe -k "system-images;android-30;default;x86_64"
+          adb start-server
+          emulator -avd probe -port 5554 -no-window -no-audio -no-snapshot -no-boot-anim \
+            -gpu swiftshader_indirect -skin 780x1680 -dpi-device 320 > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          trap 'adb emu kill || true' EXIT
+          timeout 300 bash -c 'until [[ "$(adb shell getprop sys.boot_completed 2>/dev/null)" == 1 ]]; do sleep 3; done' \
+            || { tail -60 "$RUNNER_TEMP/emulator.log"; exit 1; }
+          adb shell settings put system screen_off_timeout 2147483647
+          ./test/device/check.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-inbox-screenshots
+          path: android/build/device/screenshots/*.png
+          if-no-files-found: error
