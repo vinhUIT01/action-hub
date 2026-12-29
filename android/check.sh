@@ -25,6 +25,8 @@ javac -source 17 -target 17 -d build/test-classes \
   src/app/actionhub/DedupeStore.java \
   src/app/actionhub/HubUrl.java \
   src/app/actionhub/PingPolicy.java \
+  src/app/actionhub/AlertHistory.java \
+  src/app/actionhub/AlertTime.java \
   src/app/actionhub/NotifyLevel.java \
   test/TestMain.java
 java -cp build/test-classes TestMain build/test-tls/server.jks testpass

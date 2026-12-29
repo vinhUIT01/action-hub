@@ -1,3 +1,5 @@
+import app.actionhub.AlertHistory;
+import app.actionhub.AlertTime;
 import app.actionhub.BackoffPolicy;
 import app.actionhub.DedupeStore;
 import app.actionhub.HubUrl;
@@ -15,11 +17,13 @@ import java.io.OutputStream;
 import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyStore;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.TimeZone;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
@@ -63,6 +67,8 @@ public final class TestMain {
         testHandshakeHelpers();
         testJson();
         testDedupe();
+        testAlertTime();
+        testAlertHistory();
         testBackoff();
         testHubUrl();
         testNotifyLevel();
@@ -72,6 +78,71 @@ public final class TestMain {
             System.out.println("skip: loopback integration (no test keystore arg)");
         }
         System.out.println("ALL " + passed + " TESTS PASSED");
+    }
+
+    private static void testAlertTime() {
+        long now = Instant.parse("2026-12-31T17:00:01Z").toEpochMilli();
+        long server = AlertTime.serverTime(now - 1000, now);
+        check("event time uses server ms", AlertTime.eventTime(server, now) == now - 1000);
+        check("since advances only to a higher server timestamp",
+                AlertTime.nextSince(0, server) == server
+                && AlertTime.nextSince(server, server - 1000) == server);
+        for (Object bad : new Object[]{null, -1, 0, "bad", now / 1000, now + 0.5,
+                now + 300001, Double.NaN, Long.MAX_VALUE}) {
+            long invalid = AlertTime.serverTime(bad, now);
+            check("invalid ts falls back without advancing since: " + bad,
+                    AlertTime.eventTime(invalid, now) == now
+                    && AlertTime.nextSince(server, invalid) == server);
+        }
+
+        TimeZone original = TimeZone.getDefault();
+        try {
+            TimeZone.setDefault(TimeZone.getTimeZone("Asia/Ho_Chi_Minh"));
+            check("absolute time is device local", "00:00:01 · 01/01/2027".equals(AlertTime.absolute(now)));
+            check("day buckets use local midnight across year boundary",
+                    "Hôm nay".equals(AlertTime.day(now - 1000, now))
+                    && "Hôm qua".equals(AlertTime.day(now - 2000, now))
+                    && "30/12/2026".equals(AlertTime.day(now - 2 * 86400000L, now)));
+            check("relative time units and clock skew",
+                    "Vừa xong".equals(AlertTime.relative(now + 60000, now))
+                    && "1 phút trước".equals(AlertTime.relative(now - 60000, now))
+                    && "2 giờ trước".equals(AlertTime.relative(now - 7200000, now))
+                    && "1 ngày trước".equals(AlertTime.relative(now - 86400000, now)));
+        } finally {
+            TimeZone.setDefault(original);
+        }
+    }
+
+    private static void testAlertHistory() {
+        AlertHistory h = new AlertHistory("b|info|40|websocket-trùng\n"
+                + "c|decision|20|websocket-tắt\nb|info|30|websocket\n"
+                + "b|info|10|websocket\n|test|1|local-test\nbad|test|0|local-test\n"
+                + "no|test|oops|local-test\nx|info|2|websocket|broken\ncorrupt\n");
+        check("legacy rows sorted, replay and corrupt records dropped", h.rows().size() == 2
+                && h.rows().get(0).ts == 30 && !h.rows().get(0).read
+                && "websocket-tắt".equals(h.rows().get(1).channel));
+        h.add("a", "approval", 30, "websocket");
+        h.add("local", "test", 25, "local-test-tắt");
+        h.add("late", "manual", 1, "websocket");
+        check("ties by ID and older replay last", h.rows().get(0).id.equals("a")
+                && h.rows().get(1).id.equals("b") && h.rows().get(2).id.equals("local")
+                && h.rows().get(4).id.equals("late"));
+        h.setRead("b", true);
+        h = new AlertHistory(h.encode());
+        check("reload and replay preserve original row and read flag",
+                !h.add("b", "test", 50, "websocket") && h.rows().get(1).read
+                && h.rows().get(1).ts == 30 && !h.rows().get(0).read);
+        h.markAllRead();
+        h = new AlertHistory(h.encode());
+        check("mark all read survives reload", h.rows().stream().allMatch(r -> r.read));
+        h.setRead("a", false);
+        check("mark one unread survives reload", !new AlertHistory(h.encode()).rows().get(0).read);
+        check("invalid fields cannot inject rows", !h.add("id|bad", "test", 5, "local-test")
+                && !h.add("id", "test", 5, "local-test\nsecond|test|5|local-test"));
+        for (int i = 0; i < AlertHistory.LIMIT + 1; i++) h.add("id" + i, "info", 100 + i, "websocket");
+        check("bounded by newest event, late delivery cannot evict",
+                !h.add("old", "info", 1, "websocket") && h.rows().size() == AlertHistory.LIMIT
+                && h.rows().get(AlertHistory.LIMIT - 1).ts == 101);
     }
 
     // --- notification levels -------------------------------------------------

@@ -99,7 +99,7 @@ public final class Notifier {
      */
     public static boolean showAlert(Context ctx, String id, String kind,
                                     String title, String body, String url,
-                                    NotifyLevel level) {
+                                    NotifyLevel level, long eventTime) {
         if (level == null) level = NotifyLevel.defaultFor(kind);
         if (!level.postsNotification) return false;
         ensureChannels(ctx);
@@ -125,7 +125,7 @@ public final class Notifier {
                 .setAutoCancel(true)
                 .setCategory(Notification.CATEGORY_MESSAGE)
                 .setContentIntent(pi)
-                .setWhen(System.currentTimeMillis())
+                .setWhen(eventTime)
                 .setShowWhen(true);
         NotificationManager nm = ctx.getSystemService(NotificationManager.class);
         if (nm != null) {
