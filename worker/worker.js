@@ -298,6 +298,7 @@ export class Hub {
   constructor(ctx, env) {
     this.ctx = ctx;
     this.env = env;
+    this.recentTail = Promise.resolve();
     // Client gửi đúng text frame "__ping" -> runtime tự trả "__pong",
     // DO không thức (hibernation). App Android dùng đường này; JSON
     // {"type":"ping"} vẫn được xử lý trong webSocketMessage cho client cũ.
@@ -308,10 +309,19 @@ export class Hub {
     } catch { /* runtime cũ không có auto-response: bỏ qua */ }
   }
 
+  // Keep read/modify/write and socket sends in one order. Never wait for
+  // request bodies, external fetches or ACKs inside this queue.
+  withRecent(operation) {
+    const result = this.recentTail.then(operation);
+    this.recentTail = result.then(() => {}, () => {});
+    return result;
+  }
+
   async recentAlerts() {
     const stored = (await this.ctx.storage.get("recent")) || [];
     const cutoff = Date.now() - RECENT_TTL_MS;
-    return stored.filter((a) => a.ts >= cutoff);
+    // Older versions stored alerts in arrival order, even across clock skew.
+    return stored.filter((a) => a.ts >= cutoff).sort((a, b) => a.ts - b.ts);
   }
 
   async fetch(request) {
@@ -321,21 +331,30 @@ export class Hub {
     // /broadcast), nên không cần auth ở đây.
     if (request.method === "POST" && url.pathname === "/broadcast") {
       const alert = await request.json();
-      let recent = await this.recentAlerts();
-      recent = recent.filter((a) => a.id !== alert.id); // retry cùng id: thay, không nhân bản
-      recent.push(alert);
-      recent = recent.slice(-RECENT_LIMIT);
-      await this.ctx.storage.put("recent", recent);
-      try { await this.ctx.storage.setAlarm(Date.now() + RECENT_TTL_MS); } catch { /* alarm chỉ để dọn rác */ }
-      const message = JSON.stringify({ type: "alert", ...alert });
-      let sent = 0;
-      const sockets = this.ctx.getWebSockets();
-      for (const ws of sockets) {
-        try { ws.send(message); sent++; } catch { /* socket chết: runtime sẽ close */ }
-      }
-      // queued=true kể cả khi 0 client: alert đã nằm trong storage, app
-      // reconnect trong 1h sẽ nhận replay. Đây là lý do /alert coi là ok.
-      return json({ ok: true, clients: sockets.length, sent, queued: true });
+      return this.withRecent(async () => {
+        const recent = await this.recentAlerts();
+        const index = recent.findIndex((a) => a.id === alert.id);
+        if (index >= 0) {
+          // A retry must not advance hello.since past other missed alerts.
+          alert.ts = recent[index].ts;
+          recent[index] = alert;
+        } else {
+          // The persisted maximum doubles as the replay sequence after wake.
+          alert.ts = Math.max(alert.ts, (recent.at(-1)?.ts ?? 0) + 1);
+          recent.push(alert);
+        }
+        await this.ctx.storage.put("recent", recent.slice(-RECENT_LIMIT));
+        try { await this.ctx.storage.setAlarm(recent.at(-1).ts + RECENT_TTL_MS + 1); } catch { /* cleanup only */ }
+        const message = JSON.stringify({ type: "alert", ...alert });
+        let sent = 0;
+        const sockets = this.ctx.getWebSockets();
+        for (const ws of sockets) {
+          try { ws.send(message); sent++; } catch { /* socket chết: runtime sẽ close */ }
+        }
+        // queued=true kể cả khi 0 client: alert đã nằm trong storage, app
+        // reconnect trong 1h sẽ nhận replay. Đây là lý do /alert coi là ok.
+        return json({ ok: true, clients: sockets.length, sent, queued: true });
+      });
     }
 
     if (url.pathname === "/ws") {
@@ -385,14 +404,15 @@ export class Hub {
       // Replay only what the client has not seen: hello.since is the
       // hub ts of its newest alert (dedupe client-side still applies).
       const since = typeof data.since === "number" && Number.isFinite(data.since) ? data.since : 0;
-      const missed = (await this.recentAlerts()).filter((a) => a.ts > since);
-      // Gửi từng alert với replay:true để client dùng chung một đường xử lý
-      // (dedupe theo id phía client), sau hello-ok báo số lượng.
-      try {
-        ws.send(JSON.stringify({ type: "hello-ok", device, ts: Date.now(), replayCount: missed.length }));
-        for (const alert of missed) ws.send(JSON.stringify({ type: "alert", ...alert, replay: true }));
-      } catch { /* socket chết giữa chừng */ }
-      return;
+      return this.withRecent(async () => {
+        const missed = (await this.recentAlerts()).filter((a) => a.ts > since);
+        // Gửi từng alert với replay:true để client dùng chung một đường xử lý
+        // (dedupe theo id phía client), sau hello-ok báo số lượng.
+        try {
+          ws.send(JSON.stringify({ type: "hello-ok", device, ts: Date.now(), replayCount: missed.length }));
+          for (const alert of missed) ws.send(JSON.stringify({ type: "alert", ...alert, replay: true }));
+        } catch { /* socket chết giữa chừng */ }
+      });
     }
     if (data.type === "ack") {
       let device = data.device;
@@ -425,9 +445,11 @@ export class Hub {
   async webSocketError() { /* runtime tự đóng socket lỗi */ }
 
   async alarm() {
-    const recent = await this.recentAlerts();
-    if (recent.length) await this.ctx.storage.put("recent", recent);
-    else await this.ctx.storage.delete("recent");
+    return this.withRecent(async () => {
+      const recent = await this.recentAlerts();
+      if (recent.length) await this.ctx.storage.put("recent", recent);
+      else await this.ctx.storage.delete("recent");
+    });
   }
 }
 

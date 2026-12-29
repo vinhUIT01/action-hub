@@ -86,7 +86,7 @@ lọt vào log, app thật không nên dùng.
 
 Giao thức JSON text frame:
 
-- Client → `{ "type": "hello", "device": "poco-f5" }`
+- Client → `{ "type": "hello", "device": "poco-f5", "deviceId": "poco-f5", "since": 0 }`
   Server → `{ "type": "hello-ok", "device": …, "ts": …, "replayCount": n }`
   rồi từng alert đã lỡ: `{ "type": "alert", "id", "kind", "title", "body",
   "url", "ts", "requireInteraction", "replay": true }`.
@@ -95,6 +95,17 @@ Giao thức JSON text frame:
   Server → `{ "type": "ack-ok", "id" }`. ACK ghi vào KV giống `POST /ack`.
 - Keepalive: gửi text frame `__ping` → runtime tự trả `__pong` (auto-response,
   không đánh thức DO). Gửi `{ "type": "ping" }` → `{ "type": "pong", "ts" }`.
+
+Khi kết nối lại, đặt `since` bằng `ts` lớn nhất của các **alert WebSocket**
+đã xử lý. Bỏ qua `since` hoặc đặt bằng 0 để nhận toàn bộ hàng đợi. Hub gửi
+lại các alert có `ts > since` theo thứ tự cũ đến mới (tối đa 50 alert trong
+1 giờ). Client vẫn lọc trùng theo `id`.
+
+Hub dùng `ts` (mili giây Unix) làm số thứ tự. Nếu đồng hồ lùi hoặc hai alert
+đến cùng mili giây, Hub đặt `ts` của ID mới bằng `ts` lớn nhất trong hàng
+đợi cộng 1. Retry ID còn trong hàng đợi giữ nguyên `ts` và vị trí. Vì vậy
+`ts` trên WebSocket có thể khác thời gian gửi ban đầu của Web Push và
+`POST /alert`. Không dùng các giá trị đó hoặc `hello-ok.ts` làm `since`.
 
 DO dùng WebSocket Hibernation API (`ctx.acceptWebSocket`) nên idle không tốn
 RAM chạy liên tục.

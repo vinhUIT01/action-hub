@@ -430,6 +430,58 @@ assert.equal(isAllowedPushEndpoint("https://notify.windows.com/x"), false);
   assert.equal(replayed[0].replay, true);
   assert.equal(newSock.sent[0].type, "hello-ok");
 
+  // Feed the Hub the same millisecond values as the Worker, including a
+  // clock rollback. Recreate it over the same storage to simulate wake-up.
+  storage.clear();
+  sockets.length = 0;
+  const live = mkWs("observer");
+  sockets.push(live);
+  function broadcast(target, id, ts, body = id) {
+    return target.fetch(new Request("https://hub.internal/broadcast", {
+      method: "POST", body: JSON.stringify({ id, kind: "test", ts, body }),
+    }));
+  }
+  async function replay(target, since) {
+    const ws = mkWs(null);
+    await target.webSocketMessage(ws, JSON.stringify({ type: "hello", since }));
+    const [hello, ...alerts] = ws.sent;
+    assert.equal(hello.type, "hello-ok");
+    assert.equal(hello.replayCount, alerts.length);
+    assert.ok(alerts.every(a => a.replay === true));
+    return alerts;
+  }
+  await broadcast(hub, "first", now);
+  const cursor = live.sent[0].ts;
+  const awake = new Hub(ctx, {});
+  await broadcast(awake, "second", now);
+  assert.deepEqual((await replay(awake, cursor)).map(a => a.id), ["second"]);
+  await broadcast(awake, "third", now - 1000);
+  await broadcast(awake, "first", now + 1000, "retry");
+  assert.deepEqual(live.sent.map(a => a.ts), [now, now + 1, now + 2, now]);
+  const all = await replay(awake, 0);
+  assert.deepEqual(all.map(a => a.body), ["retry", "second", "third"]);
+  assert.deepEqual((await replay(awake, live.sent.at(-1).ts)).map(a => a.id),
+    ["second", "third"]);
+  assert.deepEqual(await replay(awake, now + 2), []);
+
+  // Overlapping requests must neither overwrite one another nor send in
+  // a different order from the queue, even during alarm cleanup.
+  await Promise.all([broadcast(awake, "fourth", now), broadcast(awake, "fifth", now), awake.alarm()]);
+  const burst = await replay(awake, now + 2);
+  assert.deepEqual(burst.map(a => a.ts), [now + 3, now + 4]);
+  assert.deepEqual(burst.map(a => a.id), live.sent.slice(-2).map(a => a.id));
+  assert.deepEqual(burst.map(a => a.id).sort(), ["fifth", "fourth"]);
+
+  // Pre-upgrade storage may be unsorted. Keep the original timestamps,
+  // drop expired alerts, and continue from the largest retained cursor.
+  storage.set("recent", [
+    { id: "later", ts: now + 10 }, { id: "expired", ts: now - 3600001 },
+    { id: "earlier", ts: now },
+  ]);
+  await broadcast(awake, "next", now);
+  assert.deepEqual((await replay(awake, 0)).map(a => [a.id, a.ts]),
+    [["earlier", now], ["later", now + 10], ["next", now + 11]]);
+
   // webSocketClose must never echo reserved codes
   const c1 = mkWs(null); await hub.webSocketClose(c1, 1006, "abnormal");
   assert.equal(c1.closedWith[0], 1000);
@@ -438,4 +490,4 @@ assert.equal(isAllowedPushEndpoint("https://notify.windows.com/x"), false);
   delete globalThis.WebSocketRequestResponsePair;
 }
 
-console.log("action-hub worker tests: PASS (RFC8291 vector, VAPID verify, allowlist, auth, fanout+queue, ack/acks, dedupe id, validation, static, neon-review)");
+console.log("action-hub worker tests: PASS (RFC8291 vector, VAPID verify, allowlist, auth, fanout+queue, ack/acks, dedupe id, validation, static, neon-review, replay ordering)");
