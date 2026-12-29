@@ -99,6 +99,8 @@ public final class TestMain {
         try {
             TimeZone.setDefault(TimeZone.getTimeZone("Asia/Ho_Chi_Minh"));
             check("absolute time is device local", "00:00:01 · 01/01/2027".equals(AlertTime.absolute(now)));
+            check("subsecond alerts remain distinguishable",
+                    "00:00:01.023 · 01/01/2027".equals(AlertTime.absolute(now + 23, true)));
             check("day buckets use local midnight across year boundary",
                     "Hôm nay".equals(AlertTime.day(now - 1000, now))
                     && "Hôm qua".equals(AlertTime.day(now - 2000, now))

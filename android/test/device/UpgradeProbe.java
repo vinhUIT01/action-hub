@@ -3,6 +3,7 @@ package app.actionhub;
 import android.app.Activity;
 import android.app.Instrumentation;
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.os.Build;
 
@@ -24,12 +25,16 @@ public final class UpgradeProbe extends Instrumentation {
             Context context = getTargetContext();
             Prefs prefs = new Prefs(context);
             TokenStore tokens = new TokenStore(context);
-            // Test only with a disposable random string. Do not print it, even on failure.
+            SharedPreferences encrypted = context.getSharedPreferences("actionhub_token", 0);
+            SharedPreferences marker = context.getSharedPreferences("probe_fixture", 0);
+            // Test only with a disposable fixture. Do not print it, even on failure.
             String fixture = UUID.nameUUIDFromBytes(("upgrade-probe-" + Build.FINGERPRINT)
                     .getBytes(java.nio.charset.StandardCharsets.UTF_8)).toString();
             if ("seed".equals(stage)) {
                 require(!tokens.hasToken() && prefs.hubUrl().isEmpty(), "requires clean test image");
                 tokens.put(fixture);
+                require(marker.edit().putString("iv", encrypted.getString("iv", null))
+                        .putString("ct", encrypted.getString("ct", null)).commit(), "snapshot v1");
                 long previous = System.currentTimeMillis() - 86_400_000L;
                 // Exercise the actual installed 1.0 implementation, including its old row format.
                 prefs.addHistory("previous", "info", previous, "websocket");
@@ -42,9 +47,13 @@ public final class UpgradeProbe extends Instrumentation {
             } else {
                 require(context.getSharedPreferences("actionhub", 0)
                         .getBoolean("emulator_fixture", false), "fixture missing");
+                require(fixture.equals(tokens.get()), "decrypt before opening settings");
                 DashboardProbe.verify(this, prefs, stage);
             }
             require(fixture.equals(tokens.get()), "Keystore decryption");
+            require(marker.getString("iv", "").equals(encrypted.getString("iv", null))
+                    && marker.getString("ct", "").equals(encrypted.getString("ct", null)),
+                    "blank save must not rewrite stored token");
             require("https://hub.example.com".equals(prefs.hubUrl()), "saved URL");
             require(prefs.levelFor("manual") == NotifyLevel.SILENT, "saved level");
             require(!prefs.enabled() && prefs.dedupeStore().contains("previous"), "service and dedupe");

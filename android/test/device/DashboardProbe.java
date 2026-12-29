@@ -72,8 +72,13 @@ final class DashboardProbe {
             test.runOnMainSync(() -> activity.selectTab(2));
             capture(test, activity, "settings");
             View root = activity.getWindow().getDecorView();
-            test.runOnMainSync(() -> root.findViewWithTag("save-config").performClick());
-            require(((EditText) root.findViewWithTag("app-token")).length() == 0, "blank token field");
+            test.runOnMainSync(() -> {
+                EditText field = root.findViewWithTag("hub-url");
+                field.setText(prefs.hubUrl() + "/");
+                root.findViewWithTag("save-config").performClick();
+                require(field.getText().toString().equals(prefs.hubUrl()), "save normalized URL");
+                require(((EditText) root.findViewWithTag("app-token")).length() == 0, "blank token field");
+            });
             test.runOnMainSync(activity::finish);
         } finally {
             prefs.setEnabled(false);

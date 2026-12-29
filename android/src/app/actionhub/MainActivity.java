@@ -91,6 +91,11 @@ public final class MainActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        // A force-stop or OEM boot restriction may have killed the worker
+        // while keeping the user's opt-in. START is idempotent on a live service.
+        if (prefs.connectionStatus().state == ConnectionStatus.State.OFFLINE) {
+            HubService.start(this);
+        }
         settings.refreshDevice();
         ticker.run();
         historyRefresh.run();

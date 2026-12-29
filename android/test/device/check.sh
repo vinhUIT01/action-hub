@@ -19,7 +19,7 @@ if [[ "$mode" == upgrade ]]; then
   ln -s "$PWD/keystore.jks" "$old/keystore.jks"
   if [[ -f .env ]]; then ln -s "$PWD/.env" "$old/.env"; fi
   "$old/build.sh"
-  adb install -g "$old/ActionHub.apk"
+  adb install --no-incremental -g "$old/ActionHub.apk"
 elif [[ "$mode" != recapture ]]; then
   exit 2
 fi
@@ -35,14 +35,14 @@ javac -source 17 -target 17 -cp "$AJAR:build/classes" -d "$probe/classes" test/d
 "$BT/zipalign" -f 4 "$probe/base.apk" "$probe/aligned.apk"
 "$BT/apksigner" sign --ks keystore.jks --ks-pass env:KEYSTORE_PASS \
     --key-pass env:KEYSTORE_PASS --out "$probe/probe.apk" "$probe/aligned.apk"
-adb install -r "$probe/probe.apk"
+adb install --no-incremental -r "$probe/probe.apk"
 run_probe() {
   adb shell am instrument -w -e stage "$1" app.actionhub.probe/app.actionhub.UpgradeProbe \
     | tee "$out/$1.log"
   grep -q "result=PASS $1" "$out/$1.log"
 }
 if [[ "$mode" == upgrade ]]; then run_probe seed; fi
-adb install -r -g ActionHub.apk
+adb install --no-incremental -r -g ActionHub.apk
 adb shell input keyevent KEYCODE_WAKEUP
 adb shell wm dismiss-keyguard
 if [[ "$mode" == upgrade ]]; then run_probe verify; else run_probe recapture; fi

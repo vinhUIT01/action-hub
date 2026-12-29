@@ -12,6 +12,8 @@ import android.widget.TextView;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.HashSet;
+import java.util.Set;
 
 import static app.actionhub.HubUi.*;
 
@@ -24,6 +26,7 @@ final class AlertFeed extends BaseAdapter {
     private final Button all, unread, mark;
     private final List<AlertHistory.Row> visible = new ArrayList<>();
     private List<AlertHistory.Row> rows;
+    private final Set<Long> busySeconds = new HashSet<>();
     private boolean unreadOnly;
     private long now;
     private ZoneId zone;
@@ -84,6 +87,13 @@ final class AlertFeed extends BaseAdapter {
         if (sameRows(snapshot) && time / 60000 == now / 60000
                 && ZoneId.systemDefault().equals(zone)) return;
         rows = snapshot;
+        busySeconds.clear();
+        long previous = -1;
+        for (var row : rows) {
+            long second = row.ts / 1000;
+            if (second == previous) busySeconds.add(second);
+            previous = second;
+        }
         now = time;
         zone = ZoneId.systemDefault();
         preview.removeAllViews();
@@ -179,7 +189,7 @@ final class AlertFeed extends BaseAdapter {
         ui.pad(card, 15, 12);
         String kind = NotifyLevel.kindLabelVi(item.kind);
         String relative = AlertTime.relative(item.ts, now);
-        String absolute = AlertTime.absolute(item.ts);
+        String absolute = AlertTime.absolute(item.ts, busySeconds.contains(item.ts / 1000));
         String extra = (item.channel.startsWith("local") ? "Thử trên máy" : "")
                 + (item.channel.endsWith("tắt") ? (item.channel.startsWith("local") ? " · " : "")
                 + "Đã tắt thông báo" : "");
