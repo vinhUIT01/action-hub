@@ -125,6 +125,8 @@ public final class Notifier {
                 .setAutoCancel(true)
                 .setCategory(Notification.CATEGORY_MESSAGE)
                 .setContentIntent(pi)
+                .setGroup("actionhub_alerts")
+                .setSortKey(AlertTime.sortKey(eventTime))
                 .setWhen(eventTime)
                 .setShowWhen(true);
         NotificationManager nm = ctx.getSystemService(NotificationManager.class);

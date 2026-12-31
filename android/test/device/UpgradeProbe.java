@@ -2,6 +2,8 @@ package app.actionhub;
 
 import android.app.Activity;
 import android.app.Instrumentation;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Bundle;
@@ -48,6 +50,17 @@ public final class UpgradeProbe extends Instrumentation {
                 require(context.getSharedPreferences("actionhub", 0)
                         .getBoolean("emulator_fixture", false), "fixture missing");
                 require(fixture.equals(tokens.get()), "decrypt before opening settings");
+                Notifier.ensureChannels(context);
+                NotificationManager nm = context.getSystemService(NotificationManager.class);
+                NotificationChannel loud = nm.getNotificationChannel(NotifyLevel.LOUD.channelId);
+                NotificationChannel vibrate = nm.getNotificationChannel(NotifyLevel.VIBRATE.channelId);
+                NotificationChannel silent = nm.getNotificationChannel(NotifyLevel.SILENT.channelId);
+                require(loud.getImportance() == NotificationManager.IMPORTANCE_HIGH
+                        && loud.getSound() != null && loud.shouldVibrate(), "loud channel");
+                require(vibrate.getImportance() == NotificationManager.IMPORTANCE_DEFAULT
+                        && vibrate.getSound() == null && vibrate.shouldVibrate(), "vibrate channel");
+                require(silent.getImportance() == NotificationManager.IMPORTANCE_LOW
+                        && silent.getSound() == null && !silent.shouldVibrate(), "silent channel");
                 String directory = "Pictures/ActionHub-" + UUID.randomUUID();
                 DashboardProbe.verify(this, prefs, stage, directory);
                 result.putString("directory", directory);

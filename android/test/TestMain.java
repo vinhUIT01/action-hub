@@ -83,6 +83,15 @@ public final class TestMain {
     private static void testAlertTime() {
         long now = Instant.parse("2026-12-31T17:00:01Z").toEpochMilli();
         long server = AlertTime.serverTime(now - 1000, now);
+        java.util.Map<String, String> tray = new java.util.TreeMap<>();
+        tray.put(AlertTime.sortKey(now - 2), NotifyLevel.defaultFor("approval").channelId);
+        tray.put(AlertTime.sortKey(now), NotifyLevel.defaultFor("info").channelId);
+        tray.put(AlertTime.sortKey(now - 1), NotifyLevel.defaultFor("manual").channelId);
+        check("newest first across kinds with original channels",
+                java.util.List.copyOf(tray.values()).equals(
+                        java.util.List.of("level_silent", "level_vibrate", "level_loud")));
+        check("sort keys retain lexical order across digit boundaries",
+                AlertTime.sortKey(Long.MAX_VALUE - 9).compareTo(AlertTime.sortKey(Long.MAX_VALUE - 10)) < 0);
         check("event time uses server ms", AlertTime.eventTime(server, now) == now - 1000);
         check("since advances only to a higher server timestamp",
                 AlertTime.nextSince(0, server) == server
