@@ -17,6 +17,7 @@ public final class Prefs {
     private static final String K_LAST_REMOTE = "last_remote_at";
     private static final String K_LAST_ALERT_TS = "last_alert_ts";
     private static final String K_LEVEL_PREFIX = "notify_level_";
+    private static final String K_MANUAL_REVIEWED = "manual_popup_reviewed_v1";
     // Service and activity hold distinct Prefs wrappers over the same file.
     private static final Object CONFIG_LOCK = new Object();
     private static final Object ALERT_LOCK = new Object();
@@ -90,8 +91,17 @@ public final class Prefs {
         return NotifyLevel.fromKey(kind, sp.getString(K_LEVEL_PREFIX + kind, null));
     }
 
+    // The old Spinner saved the initial selection and user taps identically.
+    // Only ask about that ambiguous value. An absent key already uses POPUP.
+    boolean needsManualPopupChoice() {
+        return NotifyLevel.VIBRATE.key.equals(sp.getString(K_LEVEL_PREFIX + "manual", null))
+                && !sp.getBoolean(K_MANUAL_REVIEWED, false);
+    }
+
     public void setLevel(String kind, NotifyLevel level) {
-        sp.edit().putString(K_LEVEL_PREFIX + kind, level.key).apply();
+        SharedPreferences.Editor edit = sp.edit().putString(K_LEVEL_PREFIX + kind, level.key);
+        if ("manual".equals(kind)) edit.putBoolean(K_MANUAL_REVIEWED, true);
+        edit.apply();
     }
 
     public DedupeStore dedupeStore() {

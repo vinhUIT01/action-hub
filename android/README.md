@@ -181,8 +181,13 @@ Sau khi build, đặt `ANDROID_SERIAL` trỏ tới AVD mới, trống (API 30) r
 
 ### Kiểm tra khay và popup trên HyperOS
 
-Bản nâng cấp giữ các mức đã chọn. Nếu đã đặt manual ở “Chỉ rung”, chọn
-“Rung và popup” khi muốn thử popup. Trong cài đặt HyperOS, kiểm tra quyền
+Bản cũ có thể lưu mức “Chỉ rung” ngay khi mở danh sách. Nếu manual đang
+ở mức này, mở **Tổng quan** sau khi nâng cấp và chọn **Rung và popup**
+hoặc **Giữ chỉ rung**. Trước khi xác nhận, app tiếp tục chỉ rung. Sau khi
+chọn, app không hỏi lại. Bạn vẫn có thể đổi trong **Cài đặt → Mức thông báo**.
+Cài mới hoặc chưa lưu mức manual thì mặc định dùng Rung và popup.
+
+Trong cài đặt HyperOS, kiểm tra quyền
 thông báo nổi của ACTION Hub và từng kênh HIGH nếu máy có mục này.
 Không cần quyền vẽ trên ứng dụng khác.
 

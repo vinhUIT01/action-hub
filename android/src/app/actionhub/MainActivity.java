@@ -145,6 +145,7 @@ public final class MainActivity extends Activity {
         brand.setCompoundDrawables(bell, null, null, null);
         brand.setCompoundDrawablePadding(ui.dp(3));
         ui.add(home, brand, 0);
+        settings.addManualChoice(home);
 
         LinearLayout hero = ui.column();
         var panel = ui.shape(0, 22, 0xff34455e);

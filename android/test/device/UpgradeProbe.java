@@ -7,6 +7,8 @@ import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.Intent;
+import android.view.View;
 import android.os.Bundle;
 import android.os.Build;
 
@@ -67,7 +69,6 @@ public final class UpgradeProbe extends Instrumentation {
                 NotificationChannel popup = nm.getNotificationChannel("level_popup");
                 require(popup != null && popup.getImportance() == NotificationManager.IMPORTANCE_HIGH
                         && popup.getSound() == null && popup.shouldVibrate(), "manual popup channel");
-                if ("verify".equals(stage)) verifyTray(context, nm);
                 String directory = "Pictures/ActionHub-" + UUID.randomUUID();
                 DashboardProbe.verify(this, prefs, stage, directory);
                 result.putString("directory", directory);
@@ -78,6 +79,10 @@ public final class UpgradeProbe extends Instrumentation {
                     "blank save must not rewrite stored token");
             require("https://hub.example.com".equals(prefs.hubUrl()), "saved URL");
             require(prefs.levelFor("manual") == NotifyLevel.SILENT, "saved level");
+            if ("verify".equals(stage)) {
+                verifyManualMigration(context, context.getSystemService(NotificationManager.class));
+                require(prefs.levelFor("manual") == NotifyLevel.SILENT, "restored saved level");
+            }
             require(!prefs.enabled() && prefs.dedupeStore().contains("previous"), "service and dedupe");
             result.putString("result", "PASS " + stage);
             finish(Activity.RESULT_OK, result);
@@ -88,9 +93,74 @@ public final class UpgradeProbe extends Instrumentation {
         }
     }
 
+    private void chooseManual(String tag) {
+        waitForIdleSync();
+        Activity activity = startActivitySync(new Intent(getTargetContext(), MainActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        try {
+            runOnMainSync(() -> {
+                View choice = activity.getWindow().getDecorView().findViewWithTag(tag);
+                require(choice != null && choice.isShown(), "visible manual choice");
+                require(choice.performClick() && !choice.isShown(), "one-time choice");
+            });
+        } finally {
+            runOnMainSync(activity::finish);
+            waitForIdleSync();
+        }
+    }
+
+    private void verifyManualMigration(Context ctx, NotificationManager nm)
+            throws InterruptedException {
+        SharedPreferences sp = ctx.getSharedPreferences("actionhub", 0);
+        String levelKey = "notify_level_manual";
+        String reviewedKey = "manual_popup_reviewed_v1";
+        boolean hadLevel = sp.contains(levelKey);
+        String savedLevel = sp.getString(levelKey, null);
+        boolean hadReviewed = sp.contains(reviewedKey);
+        boolean savedReviewed = sp.getBoolean(reviewedKey, false);
+        try {
+            require(sp.edit().remove(levelKey).remove(reviewedKey).commit(), "clear manual choice");
+            Prefs prefs = new Prefs(ctx);
+            require(prefs.levelFor("manual") == NotifyLevel.POPUP
+                    && !prefs.needsManualPopupChoice(), "new manual default");
+            require(sp.edit().putString(levelKey, "vibrate").commit(), "seed legacy vibrate");
+            require(prefs.levelFor("manual") == NotifyLevel.VIBRATE
+                    && prefs.needsManualPopupChoice(), "legacy vibrate prompt");
+            require(sp.edit().putBoolean(reviewedKey, false).commit(), "seed unreviewed");
+            require(new Prefs(ctx).needsManualPopupChoice(), "false review prompts");
+            chooseManual("manual-keep");
+            prefs = new Prefs(ctx);
+            require(prefs.levelFor("manual") == NotifyLevel.VIBRATE
+                    && !prefs.needsManualPopupChoice(), "keep vibrate persists");
+            require(sp.edit().remove(levelKey).remove(reviewedKey).commit(), "fresh settings");
+            prefs.setLevel("manual", NotifyLevel.VIBRATE);
+            require(!new Prefs(ctx).needsManualPopupChoice(), "explicit vibrate in settings");
+            require(sp.edit().remove(reviewedKey).commit(), "reset review");
+            require(prefs.needsManualPopupChoice(), "legacy prompt before opt in");
+            chooseManual("manual-popup");
+            prefs = new Prefs(ctx);
+            require(prefs.levelFor("manual") == NotifyLevel.POPUP
+                    && !prefs.needsManualPopupChoice(), "opt in persists");
+            verifyTray(ctx, nm, prefs);
+            for (NotifyLevel level : new NotifyLevel[]{NotifyLevel.LOUD, NotifyLevel.POPUP,
+                    NotifyLevel.SILENT, NotifyLevel.OFF}) {
+                require(sp.edit().putString(levelKey, level.key).remove(reviewedKey).commit(),
+                        "seed other manual level");
+                prefs = new Prefs(ctx);
+                require(prefs.levelFor("manual") == level && !prefs.needsManualPopupChoice(),
+                        "other manual level " + level.key);
+            }
+        } finally {
+            SharedPreferences.Editor editor = sp.edit();
+            if (hadLevel) editor.putString(levelKey, savedLevel); else editor.remove(levelKey);
+            if (hadReviewed) editor.putBoolean(reviewedKey, savedReviewed); else editor.remove(reviewedKey);
+            require(editor.commit(), "restore manual fixture");
+        }
+    }
+
     // Exercise framework records on the disposable AVD. System UI decides
     // whether a HIGH child actually floats on a particular phone.
-    private static void verifyTray(Context ctx, NotificationManager nm) throws InterruptedException {
+    private static void verifyTray(Context ctx, NotificationManager nm, Prefs prefs) throws InterruptedException {
         String[] kinds = {"approval", "manual", "info", "test", "approval"};
         String[] channels = {"level_loud", "level_popup", "level_silent", "level_silent", "level_loud"};
         long base = System.currentTimeMillis() - 10000;
@@ -98,7 +168,8 @@ public final class UpgradeProbe extends Instrumentation {
         try {
             for (int i = 0; i < kinds.length; i++) {
                 long when = base + times[i];
-                Notifier.showAlert(ctx, "probe-" + i, kinds[i], "item-" + i, "", null, null, when);
+                Notifier.showAlert(ctx, "probe-" + i, kinds[i], "item-" + i, "", null,
+                        "manual".equals(kinds[i]) ? prefs.levelFor("manual") : null, when);
                 Notification child = null;
                 Notification summary = null;
                 for (int retry = 0; retry < 60; retry++) {
