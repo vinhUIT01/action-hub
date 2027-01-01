@@ -152,12 +152,13 @@ app, áp dụng ngay cho cảnh báo tiếp theo:
 
 | Mức | Kênh | Hành vi |
 |---|---|---|
-| Kêu to | `level_loud` (IMPORTANCE_HIGH) | chuông + rung + popup heads-up |
+| Kêu to | `level_loud` (IMPORTANCE_HIGH) | chuông + rung, đủ điều kiện hiện popup heads-up |
+| Rung + popup | `level_popup` (IMPORTANCE_HIGH) | rung, không chuông, đủ điều kiện hiện popup heads-up |
 | Chỉ rung | `level_vibrate` (IMPORTANCE_DEFAULT) | rung, không chuông, không popup |
 | Lặng lẽ | `level_silent` (IMPORTANCE_LOW) | không chuông/rung/popup, vẫn vào khay thông báo |
 | Tắt hẳn | — | không hiện; vẫn ACK kèm `"suppressed":true` (hub bỏ qua field lạ) |
 
-Mặc định: approval=Kêu to, manual/decision=Chỉ rung, test/info=Lặng lẽ.
+Mặc định: approval=Kêu to, manual=Rung + popup, decision=Chỉ rung, test/info=Lặng lẽ.
 Kênh Android không đổi được importance/âm thanh sau khi tạo, nên app tạo
 kênh theo mức và định tuyến từng loại vào kênh tương ứng; loại cảnh báo
 hiện ở tiền tố tiêu đề. Kênh `kind_*` của bản cũ bị xoá khi nâng cấp.
@@ -177,3 +178,27 @@ Dùng đúng khoá ký đã dùng cho bản đang cài, giữ nguyên `keystore.
 ### Kiểm tra trên máy ảo
 
 Sau khi build, đặt `ANDROID_SERIAL` trỏ tới AVD mới, trống (API 30) rồi chạy `./test/device/check.sh` trong thư mục Android với lịch sử Git đầy đủ. Bài kiểm thử tạo một APK instrumentation riêng, cài bản 1.0 từ Git, ghi token giả qua AndroidKeyStore, cài đè và kiểm tra giải mã, URL, mức tuỳ chọn, chống trùng, mốc phát lại, lịch sử và trạng thái đọc qua lần mở tiếp theo. Ảnh trong `build/device/screenshots/` dùng màn hình ứng dụng thật với các sự kiện và trạng thái kết nối mô phỏng. Không chạy bài kiểm thử này trên điện thoại cá nhân.
+
+### Kiểm tra khay và popup trên HyperOS
+
+Bản nâng cấp giữ các mức đã chọn. Nếu đã đặt manual ở “Chỉ rung”, chọn
+“Rung và popup” khi muốn thử popup. Trong cài đặt HyperOS, kiểm tra quyền
+thông báo nổi của ACTION Hub và từng kênh HIGH nếu máy có mục này.
+Không cần quyền vẽ trên ứng dụng khác.
+
+1. Dùng bản cùng chữ ký để nâng cấp tại chỗ. Kiểm tra kết nối và các mức
+   đã lưu. Mở khóa, để màn hình sáng, đóng khay và tắt Không làm phiền.
+2. Xóa nhóm cũ. Gửi các ID mới theo thứ tự approval → manual → info → test.
+   Cách nhau 30 giây để có mốc so sánh. Kiểm tra chuông và popup approval,
+   rung và popup manual, không chuông/rung/popup với info và test.
+3. Mở nhóm ACTION Hub. Mong đợi test → info → manual → approval. Kiểm tra
+   cả khi có tin cũ đến trễ. Chạm từng tin để kiểm tra đích mở.
+4. Đổi thứ tự để manual đến đầu tiên, rồi lặp lại khi nhóm đã tồn tại.
+   Thử thêm một lượt gửi sát nhau (1–2 giây). Ghi số popup trên tổng số
+   lần gửi theo loại, khoảng cách, trạng thái màn hình và vị trí trong nhóm.
+   Dùng ID mới vì app bỏ qua bản gửi trùng.
+
+Thông báo tổng hợp im lặng chứa tối đa sáu tiêu đề tại lần gửi gần nhất.
+Android có thể thay nội dung tổng hợp bằng các thông báo con và tự xếp
+hạng nhóm so với ứng dụng khác. HIGH cho phép hệ thống hiện popup.
+HyperOS vẫn quyết định hiển thị và có thể hạn chế khi gửi dồn.

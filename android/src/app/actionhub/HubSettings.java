@@ -215,6 +215,7 @@ final class HubSettings {
     private static String shortName(NotifyLevel level) {
         return switch (level) {
             case LOUD -> "Chuông và rung";
+            case POPUP -> "Rung và popup";
             case VIBRATE -> "Chỉ rung";
             case SILENT -> "Im lặng";
             case OFF -> "Tắt";
