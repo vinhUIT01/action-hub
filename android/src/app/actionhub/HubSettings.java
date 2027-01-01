@@ -29,6 +29,8 @@ final class HubSettings {
     final LinearLayout content;
     private final EditText url, token;
     private final TextView hint, battery;
+    private TextView manualLevel;
+    private LinearLayout manualChoice;
     private final Button clear, request, permission;
 
     HubSettings(MainActivity activity, HubUi ui, Prefs prefs, TokenStore tokens) {
@@ -65,6 +67,7 @@ final class HubSettings {
             ui.add(label, ui.text(NotifyLevel.kindLabelVi(kind), 16, INK, true), 0);
             label.addView(ui.badge(kind), -2, -2);
             TextView selected = ui.text(shortName(prefs.levelFor(kind)), 14, MUTED, true);
+            if ("manual".equals(kind)) manualLevel = selected;
             selected.setCompoundDrawables(null, null, ui.icon(R.drawable.ic_arrow, 18, MUTED), null);
             selected.setCompoundDrawablePadding(ui.dp(4));
             if (ui.narrow) ui.add(row, label, 0);
@@ -212,9 +215,34 @@ final class HubSettings {
                 }).show();
     }
 
+    void addManualChoice(LinearLayout home) {
+        if (!prefs.needsManualPopupChoice()) return;
+        manualChoice = ui.column();
+        ui.add(manualChoice, ui.heading("Cảnh báo cần thao tác tay", 18), 0);
+        ui.add(manualChoice, ui.text("Hiện máy chỉ rung. Bạn có muốn hiện thêm thông báo nổi "
+                + "khi có việc cần thao tác tay? Cả hai lựa chọn đều không đổ chuông.",
+                15, MUTED, false), 6);
+        Button popup = ui.button("Rung và popup", AMBER, BG,
+                v -> selectLevel("manual", NotifyLevel.POPUP, manualLevel));
+        popup.setTag("manual-popup");
+        ui.add(manualChoice, popup, 10);
+        Button keep = ui.button("Giữ chỉ rung", LINE, INK,
+                v -> selectLevel("manual", NotifyLevel.VIBRATE, manualLevel));
+        keep.setTag("manual-keep");
+        ui.add(manualChoice, keep, 6);
+        ui.add(home, manualChoice, 16);
+    }
+
+    private void selectLevel(String kind, NotifyLevel level, TextView selected) {
+        prefs.setLevel(kind, level);
+        selected.setText(shortName(level));
+        if ("manual".equals(kind) && manualChoice != null) manualChoice.setVisibility(View.GONE);
+    }
+
     private static String shortName(NotifyLevel level) {
         return switch (level) {
             case LOUD -> "Chuông và rung";
+            case POPUP -> "Rung và popup";
             case VIBRATE -> "Chỉ rung";
             case SILENT -> "Im lặng";
             case OFF -> "Tắt";
@@ -238,8 +266,7 @@ final class HubSettings {
             ui.pad(choice, 8, 12);
             choice.setMinimumHeight(ui.dp(52));
             choice.setOnClickListener(v -> {
-                prefs.setLevel(kind, level);
-                selected.setText(shortName(level));
+                selectLevel(kind, level, selected);
                 dialog.dismiss();
             });
             ui.add(choices, choice, 0);

@@ -9,6 +9,7 @@ package app.actionhub;
  * creates one channel per LEVEL instead of per kind, and switching a kind's
  * level just routes its next alert to a different pre-made channel:
  *   LOUD    -> level_loud    IMPORTANCE_HIGH    sound + vibrate + heads-up
+ *   POPUP   -> level_popup   IMPORTANCE_HIGH    vibrate + heads-up, no sound
  *   VIBRATE -> level_vibrate IMPORTANCE_DEFAULT vibrate only, no sound,
  *                                               no heads-up
  *   SILENT  -> level_silent  IMPORTANCE_LOW     no sound/vibrate/heads-up,
@@ -17,6 +18,7 @@ package app.actionhub;
  */
 public enum NotifyLevel {
     LOUD("loud", "Kêu to (chuông + rung + popup)", "level_loud", true),
+    POPUP("popup", "Rung + popup (không chuông)", "level_popup", true),
     VIBRATE("vibrate", "Chỉ rung, không chuông, không popup", "level_vibrate", true),
     SILENT("silent", "Lặng lẽ (không chuông/rung/popup, vẫn vào khay)", "level_silent", true),
     OFF("off", "Tắt hẳn (không hiện thông báo)", null, false);
@@ -53,7 +55,7 @@ public enum NotifyLevel {
     public static NotifyLevel defaultFor(String kind) {
         switch (kind == null ? "" : kind) {
             case "approval": return LOUD;
-            case "manual": return VIBRATE;
+            case "manual": return POPUP;
             case "decision": return VIBRATE;
             case "test": return SILENT;
             default: return SILENT; // info and anything unknown

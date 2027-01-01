@@ -30,6 +30,11 @@ public final class AlertTime {
         return serverTime > 0 ? serverTime : receivedAt;
     }
 
+    /** Android compares keys lexically within a group. Smaller keys come first. */
+    public static String sortKey(long eventTime) {
+        return String.format(Locale.ROOT, "%019d", Long.MAX_VALUE - eventTime);
+    }
+
     public static long nextSince(long since, long serverTime) {
         return Math.max(since, serverTime);
     }

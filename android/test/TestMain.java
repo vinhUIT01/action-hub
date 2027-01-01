@@ -83,6 +83,15 @@ public final class TestMain {
     private static void testAlertTime() {
         long now = Instant.parse("2026-12-31T17:00:01Z").toEpochMilli();
         long server = AlertTime.serverTime(now - 1000, now);
+        java.util.Map<String, String> tray = new java.util.TreeMap<>();
+        tray.put(AlertTime.sortKey(now - 2), NotifyLevel.defaultFor("approval").channelId);
+        tray.put(AlertTime.sortKey(now), NotifyLevel.defaultFor("info").channelId);
+        tray.put(AlertTime.sortKey(now - 1), NotifyLevel.defaultFor("manual").channelId);
+        check("newest first across kinds with default channels",
+                java.util.List.copyOf(tray.values()).equals(
+                        java.util.List.of("level_silent", "level_popup", "level_loud")));
+        check("sort keys retain lexical order across digit boundaries",
+                AlertTime.sortKey(Long.MAX_VALUE - 9).compareTo(AlertTime.sortKey(Long.MAX_VALUE - 10)) < 0);
         check("event time uses server ms", AlertTime.eventTime(server, now) == now - 1000);
         check("since advances only to a higher server timestamp",
                 AlertTime.nextSince(0, server) == server
@@ -151,7 +160,7 @@ public final class TestMain {
 
     private static void testNotifyLevel() {
         check("default approval LOUD", NotifyLevel.defaultFor("approval") == NotifyLevel.LOUD);
-        check("default manual VIBRATE", NotifyLevel.defaultFor("manual") == NotifyLevel.VIBRATE);
+        check("default manual POPUP", NotifyLevel.defaultFor("manual") == NotifyLevel.POPUP);
         check("default decision VIBRATE", NotifyLevel.defaultFor("decision") == NotifyLevel.VIBRATE);
         check("default test SILENT", NotifyLevel.defaultFor("test") == NotifyLevel.SILENT);
         check("default info SILENT", NotifyLevel.defaultFor("info") == NotifyLevel.SILENT);
@@ -159,6 +168,10 @@ public final class TestMain {
         check("default null SILENT", NotifyLevel.defaultFor(null) == NotifyLevel.SILENT);
 
         check("loud channel", "level_loud".equals(NotifyLevel.LOUD.channelId));
+        check("popup channel", "level_popup".equals(NotifyLevel.POPUP.channelId));
+        check("manual saved vibrate remains vibrate", NotifyLevel.fromKey("manual", "vibrate") == NotifyLevel.VIBRATE);
+        check("manual saved silent remains silent", NotifyLevel.fromKey("manual", "silent") == NotifyLevel.SILENT);
+        check("manual saved off remains off", NotifyLevel.fromKey("manual", "off") == NotifyLevel.OFF);
         check("vibrate channel", "level_vibrate".equals(NotifyLevel.VIBRATE.channelId));
         check("silent channel", "level_silent".equals(NotifyLevel.SILENT.channelId));
         check("off has no channel", NotifyLevel.OFF.channelId == null);
